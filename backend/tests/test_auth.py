@@ -364,6 +364,29 @@ def test_voice_history_and_state_are_tenant_scoped():
     }).status_code == 404
 
 
+def test_simulated_invoice_lifecycle_is_audited_and_tenant_scoped():
+    admin = register_and_token("invoice-admin@example.com")
+    other = register_and_token("invoice-other@example.com")
+    invoice = client.post("/api/v1/billing/entries", headers=admin, json={
+        "description": "Synthetic test invoice", "amount_cents": 2450, "period": "2026-12",
+    })
+    assert invoice.status_code == 201
+    invoice_id = invoice.json()["id"]
+    assert invoice.json()["status"] == "simulated_draft"
+    assert invoice.json()["external_payment_enabled"] is False
+    assert client.patch(f"/api/v1/billing/entries/{invoice_id}", headers=other, json={
+        "status": "simulated_issued",
+    }).status_code == 404
+    issued = client.patch(f"/api/v1/billing/entries/{invoice_id}", headers=admin, json={"status": "simulated_issued"})
+    assert issued.status_code == 200
+    assert client.get("/api/v1/billing/summary", headers=admin).json()["balance_due_cents"] == 2450
+    voided = client.patch(f"/api/v1/billing/entries/{invoice_id}", headers=admin, json={"status": "simulated_void"})
+    assert voided.status_code == 200
+    assert client.get("/api/v1/billing/summary", headers=admin).json()["balance_due_cents"] == 0
+    assert client.patch(f"/api/v1/billing/entries/{invoice_id}", headers=admin, json={"status": "simulated_issued"}).status_code == 409
+    assert client.get("/api/v1/billing/summary", headers=admin).json()["external_payment_enabled"] is False
+
+
 def test_portal_cannot_link_a_user_from_another_tenant():
     headers = register_and_token("portalowner@example.com")
     register_and_token("foreignuser@example.com")

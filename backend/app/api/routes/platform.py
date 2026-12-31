@@ -135,6 +135,10 @@ class BillingEntryCreate(BaseModel):
     period: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
+class BillingEntryUpdate(BaseModel):
+    status: str = Field(pattern="^(simulated_issued|simulated_void)$")
+
+
 class EHRMappingCreate(BaseModel):
     resource_type: str = Field(pattern="^(Patient|Observation)$")
     local_id: str = Field(min_length=1, max_length=100)
@@ -713,21 +717,44 @@ def assistant_note_draft(payload: AssistantQuery, membership: Membership = Depen
 @router.get("/billing/summary")
 def billing_summary(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     rows = db.scalars(select(BillingEntry).where(BillingEntry.organization_id == membership.organization_id).order_by(BillingEntry.created_at.desc())).all()
-    return {"simulated": True, "currency": "USD", "plan": "development", "balance_due_cents": sum(row.amount_cents for row in rows),
+    balance_due = sum(row.amount_cents for row in rows if row.status in {"simulated", "simulated_draft", "simulated_issued"})
+    return {"simulated": True, "external_payment_enabled": False, "currency": "USD", "plan": "development", "balance_due_cents": balance_due,
             "entries": [{"id": str(row.id), "description": row.description, "amount_cents": row.amount_cents, "period": row.period, "status": row.status} for row in rows],
             "message": "Ledger entries are simulated; no charges are processed."}
 
 
 @router.post("/billing/entries", status_code=status.HTTP_201_CREATED)
 def create_billing_entry(payload: BillingEntryCreate, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
-    entry = BillingEntry(organization_id=membership.organization_id, **payload.model_dump(), status="simulated", is_simulated=True)
+    entry = BillingEntry(organization_id=membership.organization_id, **payload.model_dump(), status="simulated_draft", is_simulated=True)
     db.add(entry)
     db.flush()
     record_audit(db, membership, "billing.entry.created", "billing_entry", entry.id, "Simulated ledger entry created; no charge processed")
     db.commit()
     db.refresh(entry)
     return {"id": str(entry.id), "description": entry.description, "amount_cents": entry.amount_cents, "period": entry.period,
-            "status": entry.status, "simulated": True, "message": "Ledger-only entry; no payment was charged."}
+            "status": entry.status, "simulated": True, "external_payment_enabled": False, "message": "Simulated invoice draft; no payment was charged."}
+
+
+@router.patch("/billing/entries/{entry_id}")
+def update_billing_entry(entry_id: UUID, payload: BillingEntryUpdate, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    entry = db.scalar(select(BillingEntry).where(
+        BillingEntry.id == entry_id, BillingEntry.organization_id == membership.organization_id
+    ))
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Simulated invoice not found")
+    allowed = {
+        "simulated": {"simulated_issued", "simulated_void"},
+        "simulated_draft": {"simulated_issued", "simulated_void"},
+        "simulated_issued": {"simulated_void"},
+    }
+    if payload.status not in allowed.get(entry.status, set()):
+        raise HTTPException(status_code=409, detail="Invalid simulated invoice status transition")
+    entry.status = payload.status
+    record_audit(db, membership, "billing.invoice.status_changed", "billing_entry", entry.id,
+                 f"Simulated invoice status changed to {payload.status}; no charge processed")
+    db.commit()
+    db.refresh(entry)
+    return {"id": str(entry.id), "status": entry.status, "simulated": True, "external_payment_enabled": False}
 
 
 @router.post("/portal/access", status_code=status.HTTP_201_CREATED)

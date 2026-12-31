@@ -11,6 +11,7 @@ type VoiceSessionItem = { id: string; purpose: string; status: string; simulated
 type VoiceEventItem = { id: string; speaker: string; content: string; event_type: string; simulated: boolean; created_at: string }
 type CarePlanItem = { id: string; patient_id: string; title: string; summary: string; status: string }
 type CareTaskItem = { id: string; patient_id: string; care_plan_id?: string | null; title: string; details: string; status: string; due_at?: string | null }
+type BillingEntryItem = { id: string; description: string; amount_cents: number; period: string; status: string }
 const sections = ['Overview', 'Patients', 'RPM monitoring', 'AI analytics', 'Voice agents', 'Clinical assistant', 'Care management', 'Patient portal', 'Billing', 'Integrations']
 
 export function Workspace({ onSignOut }: { onSignOut: () => void }) {
@@ -31,6 +32,7 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
   const [careTasks, setCareTasks] = useState<CareTaskItem[]>([])
   const [carePatientId, setCarePatientId] = useState('')
   const [careTitle, setCareTitle] = useState('Synthetic follow-up plan')
+  const [billingEntries, setBillingEntries] = useState<BillingEntryItem[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [question, setQuestion] = useState('')
@@ -91,6 +93,16 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
       await loadCareManagement()
       setError('')
     } catch { setError('Care task status could not be updated.') }
+  }
+
+  async function updateInvoice(entryId: string, status: string) {
+    try {
+      await api.patch(`/billing/entries/${entryId}`, { status })
+      const result = await api.get('/billing/summary')
+      setBillingEntries(result.data.entries)
+      setModuleData(result.data)
+      setError('')
+    } catch { setError('Simulated invoice status could not be updated.') }
   }
 
   async function selectVoiceSession(id: string) {
@@ -169,7 +181,7 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
       catch { setError('Care plans and tasks could not be loaded.') }
     }
     if (name === 'Billing') {
-      try { const result = await api.get('/billing/summary'); setModuleData(result.data) }
+      try { const result = await api.get('/billing/summary'); setBillingEntries(result.data.entries); setModuleData(result.data) }
       catch { setError('Billing status could not be loaded.') }
     }
     if (name === 'Integrations') {
@@ -235,6 +247,7 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
           {section === 'AI analytics' && workloadForecast && <div className="workload-result" role="status"><strong>Simulated operations workload: {workloadForecast.predicted_high_workload ? 'Higher' : 'Lower'}</strong><p>Model probability: {(workloadForecast.high_workload_probability * 100).toFixed(1)}%. Synthetic model: {workloadForecast.synthetic_model ? 'yes' : 'no'}. Clinical decision support: no. Clinician review required.</p></div>}
           {section === 'Voice agents' && <><div className="module-form"><label>Simulated workflow<select className="voice-session-select" aria-label="Select simulated voice workflow" value={voiceSessionId} onChange={event => void selectVoiceSession(event.target.value)}><option value="">No workflow selected</option>{voiceSessions.map(session => <option key={session.id} value={session.id}>{session.purpose} · {session.status}</option>)}</select></label><button className="plain-action" disabled={!voiceSessionId || summary?.role === 'viewer' || selectedVoiceSession?.status !== 'simulated_queued'} onClick={() => void transitionVoiceSession('simulated_in_progress')}>Start simulated workflow</button><button className="plain-action" disabled={!voiceSessionId || summary?.role === 'viewer' || selectedVoiceSession?.status !== 'simulated_in_progress'} onClick={() => void transitionVoiceSession('simulated_completed')}>Complete simulated workflow</button><button className="plain-action" disabled={!voiceSessionId || summary?.role === 'viewer' || !['simulated_queued', 'simulated_in_progress'].includes(selectedVoiceSession?.status ?? '')} onClick={() => void transitionVoiceSession('simulated_cancelled')}>Cancel simulated workflow</button><input aria-label="Synthetic clinician conversation note" value={voiceEventText} onChange={event => setVoiceEventText(event.target.value)} placeholder="Synthetic clinician note" maxLength={2000} /><button className="plain-action" disabled={!voiceSessionId || summary?.role === 'viewer' || !voiceEventText.trim() || !['simulated_queued', 'simulated_in_progress'].includes(selectedVoiceSession?.status ?? '')} onClick={() => void addSyntheticVoiceNote()}>Add synthetic history note</button><small>Provider boundary is simulated. No phone calls, audio, or external messages are sent. Enter synthetic notes only.</small></div><div className="voice-history">{voiceEvents.length ? voiceEvents.map(event => <article key={event.id}><strong>{event.speaker} · {event.event_type}</strong><p>{event.content}</p><small>Simulated history · {event.created_at}</small></article>) : <p>No simulated conversation events for this workflow.</p>}</div></>}
           {section === 'Care management' && <><div className="module-form"><label>Synthetic patient<select className="voice-session-select" aria-label="Select synthetic care patient" value={carePatientId} onChange={event => setCarePatientId(event.target.value)}><option value="">No patient selected</option>{patients.map(patient => <option key={patient.id} value={patient.id}>{patient.first_name} {patient.last_name} · {patient.external_id}</option>)}</select></label><input aria-label="Care plan title" value={careTitle} onChange={event => setCareTitle(event.target.value)} maxLength={200} /><button className="plain-action" disabled={busy || summary?.role === 'viewer' || !careTitle.trim()} onClick={() => void createCareSample()}>Create plan and follow-up task</button><small>Creates synthetic operational records for the selected patient. Clinicians must review any care plan before use.</small></div><div className="care-list"><h4>Care plans</h4>{carePlans.length ? carePlans.map(plan => <article key={plan.id}><strong>{plan.title}</strong><span>{plan.status}</span><p>{plan.summary}</p></article>) : <p>No care plans in this organization.</p>}<h4>Follow-up tasks</h4>{careTasks.length ? careTasks.map(task => <article key={task.id}><strong>{task.title}</strong><select aria-label={`Status for ${task.title}`} value={task.status} disabled={summary?.role === 'viewer'} onChange={event => void updateCareTask(task.id, event.target.value)}><option value="open">Open</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select><p>{task.details}</p></article>) : <p>No follow-up tasks in this organization.</p>}</div></>}
+          {section === 'Billing' && <div className="billing-list"><strong>Simulated invoices</strong><small>No payments are collected and no processor is connected.</small>{billingEntries.length ? billingEntries.map(entry => <article key={entry.id}><div><b>{entry.description}</b><span>{entry.period} · ${(entry.amount_cents / 100).toFixed(2)} · {entry.status}</span></div>{['simulated_draft', 'simulated'].includes(entry.status) && <button className="plain-action" disabled={summary?.role !== 'admin'} onClick={() => void updateInvoice(entry.id, 'simulated_issued')}>Mark simulated issued</button>}{['simulated_draft', 'simulated', 'simulated_issued'].includes(entry.status) && <button className="plain-action" disabled={summary?.role !== 'admin'} onClick={() => void updateInvoice(entry.id, 'simulated_void')}>Void</button>}</article>) : <p>No simulated invoice entries.</p>}</div>}
           {section === 'Patient portal' && <div className="module-form"><input aria-label="Portal user email" type="email" value={portalEmail} onChange={event => setPortalEmail(event.target.value)} placeholder="Existing account email to link" /><button className="plain-action" disabled={busy} onClick={() => void addSectionSample()}>Grant access to first listed patient</button><small>Links an existing account to a synthetic patient record; the account can then read only that linked record.</small></div>}
           <pre>{moduleData ? JSON.stringify(moduleData, null, 2) : 'Loading module data…'}</pre></section>}
         <div className="capability-note"><strong>Platform services</strong><p>Voice, clinical retrieval, patient portal, billing and external EHR/device connections are currently simulated or unavailable. Analytics include a synthetic non-clinical workload forecast; no clinical predictions are provided.</p></div>
