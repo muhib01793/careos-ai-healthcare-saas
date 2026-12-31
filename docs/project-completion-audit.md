@@ -17,9 +17,9 @@ Current verified `origin/main` before the analytics/RAG/voice increments: `76f69
 
 ## Latest continuation verification
 
-- PostgreSQL `careos` is at `0006_voice_events`. The additive `voice_events` table, its two foreign keys, and its composite index were inspected; the table contains zero rows.
-- Full backend suite: 29 passed, one Starlette/httpx deprecation warning. Frontend TypeScript check and production build passed.
-- Read-only `alembic check` reports existing uniqueness/index drift for `users.email` and `organizations.slug`; no schema changes were made by that check. The new voice event table itself was not reported as drift.
+- PostgreSQL `careos` is at `0007_care_plans_tasks`. The additive `voice_events`, `care_plans`, and `care_tasks` tables and indexes/foreign keys were inspected; the two new care tables contain zero rows.
+- Full backend suite: 30 passed, one Starlette/httpx deprecation warning. Frontend TypeScript check and production build passed. The configured database readiness endpoint returned HTTP 200.
+- Read-only `alembic check` reports existing uniqueness/index drift for `users.email` and `organizations.slug`; no schema changes were made by that check. The new voice and care tables were not reported as drift.
 - Current model and workflow remain synthetic; no real clinical prediction, LLM, telephony, payment, device, or EHR provider is enabled.
 
 ## Phase-by-phase remaining work
@@ -87,7 +87,7 @@ Each increment must be tested against synthetic data and explicitly identify unc
 ### Priority 4 — Patient portal and care management
 
 - [x] Verify existing active-link authentication scopes portal reads to one patient; dedicated portal sessions/revocation remain.
-- [ ] Apply and inspect the additive care-plan/task migration; add appointments and follow-up workflow models.
+- [x] Apply and inspect the additive care-plan/task migration; appointments and follow-up workflow models remain.
 - [x] Enforce patient-scoped portal care reads and test cross-patient/cross-tenant denial plus viewer write denial.
 - [x] Build basic staff care-plan/task UI and link the patient portal read API; full portal UX/E2E remains.
 
