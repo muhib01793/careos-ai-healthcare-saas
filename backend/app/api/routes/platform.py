@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_membership, require_roles
 from app.db.session import get_db
-from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceEvent, VoiceSession
+from app.models import AuditEvent, BillingEntry, CarePlan, CareTask, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceEvent, VoiceSession
 from app.services.workload_model import model_report, predict_workload
 from app.services.voice_provider import voice_provider
 
@@ -102,6 +102,31 @@ class AssistantQuery(BaseModel):
 class PortalLinkCreate(BaseModel):
     patient_id: UUID
     user_email: str = Field(min_length=3, max_length=320)
+
+
+class CarePlanCreate(BaseModel):
+    patient_id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=5000)
+
+
+class CarePlanUpdate(BaseModel):
+    status: str = Field(pattern="^(active|completed|archived)$")
+
+
+class CareTaskCreate(BaseModel):
+    patient_id: UUID
+    care_plan_id: UUID | None = None
+    assigned_to_user_id: UUID | None = None
+    title: str = Field(min_length=1, max_length=200)
+    details: str = Field(default="", max_length=5000)
+    due_at: datetime | None = None
+
+
+class CareTaskUpdate(BaseModel):
+    status: str | None = Field(default=None, pattern="^(open|in_progress|completed|cancelled)$")
+    assigned_to_user_id: UUID | None = None
+    due_at: datetime | None = None
 
 
 class BillingEntryCreate(BaseModel):
@@ -478,6 +503,104 @@ def add_voice_event(session_id: UUID, payload: VoiceEventCreate, membership: Mem
     return {"id": str(event.id), "speaker": event.speaker, "simulated": True, "external_call_placed": False}
 
 
+def _care_plan_json(plan: CarePlan) -> dict[str, object]:
+    return {"id": str(plan.id), "patient_id": str(plan.patient_id), "title": plan.title, "summary": plan.summary,
+            "status": plan.status, "created_at": plan.created_at, "updated_at": plan.updated_at}
+
+
+def _care_task_json(task: CareTask) -> dict[str, object]:
+    return {"id": str(task.id), "patient_id": str(task.patient_id), "care_plan_id": str(task.care_plan_id) if task.care_plan_id else None,
+            "assigned_to_user_id": str(task.assigned_to_user_id) if task.assigned_to_user_id else None, "title": task.title,
+            "details": task.details, "status": task.status, "due_at": task.due_at, "created_at": task.created_at}
+
+
+@router.get("/care/plans")
+def list_care_plans(patient_id: UUID | None = None, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    query = select(CarePlan).where(CarePlan.organization_id == membership.organization_id)
+    if patient_id:
+        query = query.where(CarePlan.patient_id == patient_id)
+    rows = db.scalars(query.order_by(CarePlan.created_at.desc()).limit(200)).all()
+    return [_care_plan_json(row) for row in rows]
+
+
+@router.post("/care/plans", status_code=status.HTTP_201_CREATED)
+def create_care_plan(payload: CarePlanCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient.id).where(Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    plan = CarePlan(organization_id=membership.organization_id, created_by_user_id=membership.user_id, **payload.model_dump())
+    db.add(plan)
+    db.flush()
+    record_audit(db, membership, "care.plan.created", "care_plan", plan.id, "Synthetic care plan created")
+    db.commit()
+    db.refresh(plan)
+    return _care_plan_json(plan)
+
+
+@router.patch("/care/plans/{plan_id}")
+def update_care_plan(plan_id: UUID, payload: CarePlanUpdate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    plan = db.scalar(select(CarePlan).where(CarePlan.id == plan_id, CarePlan.organization_id == membership.organization_id))
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Care plan not found")
+    plan.status = payload.status
+    record_audit(db, membership, "care.plan.status_changed", "care_plan", plan.id, f"Synthetic plan status changed to {payload.status}")
+    db.commit()
+    db.refresh(plan)
+    return _care_plan_json(plan)
+
+
+@router.get("/care/tasks")
+def list_care_tasks(patient_id: UUID | None = None, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    query = select(CareTask).where(CareTask.organization_id == membership.organization_id)
+    if patient_id:
+        query = query.where(CareTask.patient_id == patient_id)
+    rows = db.scalars(query.order_by(CareTask.due_at, CareTask.created_at.desc()).limit(300)).all()
+    return [_care_task_json(row) for row in rows]
+
+
+@router.post("/care/tasks", status_code=status.HTTP_201_CREATED)
+def create_care_task(payload: CareTaskCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    patient_exists = db.scalar(select(Patient.id).where(Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id))
+    if patient_exists is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if payload.care_plan_id and db.scalar(select(CarePlan.id).where(
+        CarePlan.id == payload.care_plan_id, CarePlan.patient_id == payload.patient_id, CarePlan.organization_id == membership.organization_id
+    )) is None:
+        raise HTTPException(status_code=404, detail="Care plan not found for this patient")
+    if payload.assigned_to_user_id and db.scalar(select(Membership.id).where(
+        Membership.user_id == payload.assigned_to_user_id, Membership.organization_id == membership.organization_id
+    )) is None:
+        raise HTTPException(status_code=404, detail="Assignee is not a member of this organization")
+    task = CareTask(organization_id=membership.organization_id, created_by_user_id=membership.user_id, **payload.model_dump())
+    db.add(task)
+    db.flush()
+    record_audit(db, membership, "care.task.created", "care_task", task.id, "Synthetic care task created")
+    db.commit()
+    db.refresh(task)
+    return _care_task_json(task)
+
+
+@router.patch("/care/tasks/{task_id}")
+def update_care_task(task_id: UUID, payload: CareTaskUpdate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    task = db.scalar(select(CareTask).where(CareTask.id == task_id, CareTask.organization_id == membership.organization_id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Care task not found")
+    values = payload.model_dump(exclude_unset=True)
+    if not values:
+        raise HTTPException(status_code=422, detail="Provide at least one task field to update")
+    assignee_id = values.get("assigned_to_user_id")
+    if assignee_id and db.scalar(select(Membership.id).where(
+        Membership.user_id == assignee_id, Membership.organization_id == membership.organization_id
+    )) is None:
+        raise HTTPException(status_code=404, detail="Assignee is not a member of this organization")
+    for field, value in values.items():
+        setattr(task, field, value)
+    record_audit(db, membership, "care.task.updated", "care_task", task.id, "Synthetic care task updated")
+    db.commit()
+    db.refresh(task)
+    return _care_task_json(task)
+
+
 @router.get("/knowledge/documents")
 def list_knowledge_documents(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     rows = db.scalars(select(KnowledgeDocument).where(KnowledgeDocument.organization_id == membership.organization_id).order_by(KnowledgeDocument.created_at.desc())).all()
@@ -640,6 +763,24 @@ def patient_portal_me(user: User = Depends(get_current_user), db: Session = Depe
     return {"patient": patient_json(patient), "observations": [{"kind": row.kind, "value": row.value, "unit": row.unit,
             "recorded_at": row.recorded_at, "simulated": row.source == "simulated"} for row in observations],
             "synthetic_data": patient.is_synthetic, "clinical_guidance": False}
+
+
+@router.get("/portal/me/care")
+def patient_portal_care(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    link = db.scalar(select(PortalAccess).where(PortalAccess.user_id == user.id, PortalAccess.is_active.is_(True)))
+    if link is None:
+        raise HTTPException(status_code=403, detail="Patient portal access is not linked to this account")
+    plans = db.scalars(select(CarePlan).where(
+        CarePlan.patient_id == link.patient_id, CarePlan.organization_id == link.organization_id
+    ).order_by(CarePlan.created_at.desc())).all()
+    tasks = db.scalars(select(CareTask).where(
+        CareTask.patient_id == link.patient_id, CareTask.organization_id == link.organization_id
+    ).order_by(CareTask.due_at, CareTask.created_at.desc())).all()
+    db.add(AuditEvent(organization_id=link.organization_id, actor_user_id=user.id, action="portal.care.viewed",
+                      resource_type="patient", resource_id=str(link.patient_id), details="Linked synthetic care plan and tasks viewed"))
+    db.commit()
+    return {"care_plans": [_care_plan_json(plan) for plan in plans], "tasks": [_care_task_json(task) for task in tasks],
+            "patient_scope": "linked_patient_only", "synthetic": True}
 
 
 @router.get("/ehr/mappings")

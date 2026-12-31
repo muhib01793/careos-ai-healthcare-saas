@@ -33,11 +33,11 @@ Current verified `origin/main` before the analytics/RAG/voice increments: `76f69
 | 5. AI/ML analytics | Deterministic logistic regression trained on generated operations-only data, held-out accuracy/precision/recall/Brier metrics, tenant-aggregate forecast APIs, and a dashboard forecast control. Output is synthetic and explicitly non-clinical. | Training/retraining API and persisted model/version lifecycle, broader evaluation, prediction history, richer UX, and clinical-review boundary work. No clinical prediction is implemented or validated. | 20% |
 | 6. AI voice agents | Simulated provider protocol, persisted status transitions, and tenant-scoped synthetic status/conversation history with frontend inspection. Tests verify no call is placed and cross-tenant access is denied. | Real-provider/sandbox adapter, patient consent and human escalation, retry/outcome policies, audio/transcript handling, and provider integration tests. No real calls are made. | 30% |
 | 7. Clinical assistant and RAG | Bounded tenant-scoped text sources, BM25 ranking with citations, source update/delete, and an extractive summary draft with pending clinician review. | File-processing lifecycle, retrieval evaluation, LLM provider abstraction, generated grounded note drafts, and provider prompt/data safety tests. No generated clinical answers today. | 35% |
-| 8. Care management and patient portal | Existing-account link to one patient and scoped read endpoint. | Patient identity/onboarding, portal-specific session and permissions, care plans/tasks/appointments/messages, secure document access and end-to-end portal flows. | 15% |
+| 8. Care management and patient portal | Existing-account active link scopes patient reads; care-plan/task APIs, linked-patient care reads, and basic synthetic staff UI are implemented and tested. | Live PostgreSQL migration verification, portal-specific session/onboarding, appointments/messages, caregiver access, consent, and end-to-end flows. | 30% |
 | 9. Billing and EHR | Simulated ledger entries and local EHR mapping records. | Invoice lifecycle and UI, payment gateway sandbox/real adapter, import/export jobs, FHIR adapter contract, mapping validation/reconciliation, sync status/error recovery. No external charges or sync today. | 25% |
 | 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
 
-Overall estimate: **36%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
+Overall estimate: **37%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
 
 ## Implementation order
 
@@ -86,10 +86,10 @@ Each increment must be tested against synthetic data and explicitly identify unc
 
 ### Priority 4 — Patient portal and care management
 
-- [ ] Define patient-specific identity verification and portal session/revocation behavior.
-- [ ] Add care-plan, task, appointment, and follow-up models through additive migrations.
-- [ ] Enforce patient-scoped authorization for every route and add cross-patient/cross-tenant denial tests.
-- [ ] Build portal and clinician workflows in the frontend and verify them against the API.
+- [x] Verify existing active-link authentication scopes portal reads to one patient; dedicated portal sessions/revocation remain.
+- [ ] Apply and inspect the additive care-plan/task migration; add appointments and follow-up workflow models.
+- [x] Enforce patient-scoped portal care reads and test cross-patient/cross-tenant denial plus viewer write denial.
+- [x] Build basic staff care-plan/task UI and link the patient portal read API; full portal UX/E2E remains.
 
 ### Priority 5 — Billing and EHR
 

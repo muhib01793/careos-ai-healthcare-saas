@@ -376,6 +376,57 @@ def test_portal_cannot_link_a_user_from_another_tenant():
     assert response.status_code == 404
 
 
+def test_care_plans_tasks_and_portal_data_are_patient_and_tenant_scoped():
+    staff = register_and_token("care-staff@example.com")
+    portal_user = register_and_token("care-portal@example.com")
+    other_tenant = register_and_token("care-other@example.com")
+    added = client.post("/api/v1/workspace/members", headers=staff, json={
+        "email": "care-portal@example.com", "role": "viewer",
+    })
+    assert added.status_code == 201
+    patient_one = client.post("/api/v1/patients", headers=staff, json={
+        "external_id": "SYN-CARE-1", "first_name": "Ari", "last_name": "Sample",
+    }).json()
+    patient_two = client.post("/api/v1/patients", headers=staff, json={
+        "external_id": "SYN-CARE-2", "first_name": "Blair", "last_name": "Sample",
+    }).json()
+    plan_one = client.post("/api/v1/care/plans", headers=staff, json={
+        "patient_id": patient_one["id"], "title": "Synthetic follow-up plan", "summary": "Review sample workflow tasks.",
+    })
+    plan_two = client.post("/api/v1/care/plans", headers=staff, json={
+        "patient_id": patient_two["id"], "title": "Private second-patient plan",
+    })
+    assert plan_one.status_code == 201
+    assert plan_two.status_code == 201
+    task_one = client.post("/api/v1/care/tasks", headers=staff, json={
+        "patient_id": patient_one["id"], "care_plan_id": plan_one.json()["id"], "title": "Synthetic check-in",
+        "details": "Confirm the sample follow-up schedule.",
+    })
+    task_two = client.post("/api/v1/care/tasks", headers=staff, json={
+        "patient_id": patient_two["id"], "care_plan_id": plan_two.json()["id"], "title": "Other patient task",
+    })
+    assert task_one.status_code == 201
+    assert task_two.status_code == 201
+    assert client.post("/api/v1/care/tasks", headers=staff, json={
+        "patient_id": patient_one["id"], "care_plan_id": plan_two.json()["id"], "title": "Mismatched plan",
+    }).status_code == 404
+    assert client.patch(f"/api/v1/care/tasks/{task_one.json()['id']}", headers=staff, json={"status": "completed"}).json()["status"] == "completed"
+    assert client.get("/api/v1/care/tasks", headers=other_tenant).json() == []
+    assert client.post("/api/v1/portal/access", headers=staff, json={
+        "patient_id": patient_one["id"], "user_email": "care-portal@example.com",
+    }).status_code == 201
+    portal_care = client.get("/api/v1/portal/me/care", headers=portal_user)
+    assert portal_care.status_code == 200
+    assert [plan["id"] for plan in portal_care.json()["care_plans"]] == [plan_one.json()["id"]]
+    assert [task["id"] for task in portal_care.json()["tasks"]] == [task_one.json()["id"]]
+    assert portal_care.json()["patient_scope"] == "linked_patient_only"
+    staff_workspace_id = client.get("/api/v1/workspaces", headers=staff).json()[0]["id"]
+    portal_staff_headers = {**portal_user, "X-Organization-ID": staff_workspace_id}
+    assert client.post("/api/v1/care/tasks", headers=portal_staff_headers, json={
+        "patient_id": patient_one["id"], "title": "Viewer cannot create this",
+    }).status_code == 403
+
+
 def test_workspace_selection_and_member_role_management():
     owner = register_and_token("orgowner@example.com")
     teammate = register_and_token("orgteammate@example.com")
