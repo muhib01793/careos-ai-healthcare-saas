@@ -1,7 +1,9 @@
 import logging
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -13,6 +15,17 @@ from app.db.session import get_db
 
 logger = logging.getLogger("careos.health")
 app = FastAPI(title=settings.app_name, version="0.2.0", description="CareOS AI synthetic development platform API")
+
+
+@app.exception_handler(RequestValidationError)
+async def sanitized_validation_error(_request: Request, error: RequestValidationError):
+    details = [
+        {key: item[key] for key in ("loc", "msg", "type") if key in item}
+        for item in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": details})
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

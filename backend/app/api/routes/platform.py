@@ -38,7 +38,7 @@ class MemberUpdate(BaseModel):
 class ObservationCreate(BaseModel):
     patient_id: UUID
     kind: str = Field(min_length=1, max_length=40)
-    value: float
+    value: float = Field(allow_inf_nan=False)
     unit: str = Field(min_length=1, max_length=20)
 
 
@@ -50,7 +50,7 @@ class IntegrationCreate(BaseModel):
 class ThresholdCreate(BaseModel):
     kind: str = Field(min_length=1, max_length=40)
     operator: str = Field(pattern="^(gt|lt|ge|le)$")
-    threshold: float
+    threshold: float = Field(allow_inf_nan=False)
     unit: str = Field(min_length=1, max_length=20)
 
 

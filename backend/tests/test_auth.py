@@ -196,6 +196,29 @@ def test_rpm_threshold_generates_tenant_scoped_acknowledgeable_alert():
     assert acknowledged.json()["status"] == "acknowledged"
 
 
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_rpm_rejects_non_finite_measurements_and_thresholds(value):
+    headers = register_and_token(f"rpm-numeric-{value.replace('-', 'minus')}@example.com")
+    patient = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-NUMERIC", "first_name": "Riley", "last_name": "Sample",
+    }).json()
+    json_headers = {**headers, "Content-Type": "application/json"}
+    observation = client.post(
+        "/api/v1/rpm/observations",
+        headers=json_headers,
+        content=f'{{"patient_id":"{patient["id"]}","kind":"heart_rate","value":{value},"unit":"bpm"}}',
+    )
+    threshold = client.post(
+        "/api/v1/rpm/thresholds",
+        headers=json_headers,
+        content=f'{{"kind":"heart_rate","operator":"gt","threshold":{value},"unit":"bpm"}}',
+    )
+    assert observation.status_code == 422
+    assert threshold.status_code == 422
+    assert all("input" not in error for error in observation.json()["detail"])
+    assert all("input" not in error for error in threshold.json()["detail"])
+
+
 def test_knowledge_retrieval_cites_only_current_tenant_documents():
     one = register_and_token("knowledge1@example.com")
     two = register_and_token("knowledge2@example.com")
