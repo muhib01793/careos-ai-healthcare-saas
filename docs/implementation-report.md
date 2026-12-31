@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31 (simulated FHIR preview increment)
+Updated: 2026-12-31 (cross-tenant regression coverage increment)
 
 ## Initial audit
 
@@ -27,7 +27,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 32 passed after the FHIR preview adapter coverage was added (one upstream Starlette/httpx deprecation warning).
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 33 passed after explicit cross-tenant regression coverage was added (one upstream Starlette/httpx deprecation warning).
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
 - The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
@@ -53,6 +53,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - Simulated FHIR preview tests verify tenant-scoped Patient/Observation export, bounded Patient import validation, no persistence, no external synchronization, and cross-tenant denial. Backend suite now has 32 passing tests; `frontend/npm.cmd run build` passed TypeScript and Vite production build.
 - Current EHR preview increment requires no database migration; PostgreSQL remains at verified revision `0007_care_plans_tasks`.
 - Added `.github/workflows/ci.yml`. Its backend dependency check, 32-test suite, PostgreSQL offline migration SQL generation through `0007_care_plans_tasks`, and frontend TypeScript/Vite build all passed in the local environment. The GitHub-hosted workflow result is pending push-triggered execution.
+- Added an API isolation matrix for patient reads/writes and RPM creation, knowledge listing/mutation/retrieval, care-plan/task listing and mutation, invoice listing/mutation, and linked-patient portal access despite a forged organization header. The full suite now has 33 passing tests.
 - `alembic check` remains blocked by pre-existing model/schema differences on uniqueness for `users.email` and `organizations.slug` (plus the related `ix_users_email` uniqueness mismatch). The check is read-only and did not change schema; the new voice and care tables were not listed as drift.
 - Clinical assistant retrieval uses tenant-scoped BM25 ranking; document mutation and extractive summary drafts return source citations and a clinician-review state. Cross-tenant lifecycle/retrieval tests pass; no LLM or generated clinical text is connected.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.

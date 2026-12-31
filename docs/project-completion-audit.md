@@ -18,7 +18,7 @@ Current verified `origin/main` before this EHR preview increment: `8bc931c7a5648
 ## Latest continuation verification
 
 - PostgreSQL `careos` is at `0007_care_plans_tasks`. The additive `voice_events`, `care_plans`, and `care_tasks` tables and indexes/foreign keys were inspected; the two new care tables contain zero rows.
-- Full backend suite: 32 passed (one upstream Starlette/httpx deprecation warning). Frontend TypeScript and production builds passed. The configured database readiness endpoint returned HTTP 200.
+- Full backend suite: 33 passed (one upstream Starlette/httpx deprecation warning). Frontend TypeScript and production builds passed. The configured database readiness endpoint returned HTTP 200.
 - Read-only `alembic check` reports existing uniqueness/index drift for `users.email` and `organizations.slug`; no schema changes were made by that check. The new voice and care tables were not reported as drift.
 - Current model and workflow remain synthetic; no real clinical prediction, LLM, telephony, payment, device, or EHR provider is enabled.
 
@@ -27,7 +27,7 @@ Current verified `origin/main` before this EHR preview increment: `8bc931c7a5648
 | Phase | Verified in repository | Remaining implementation | Estimate |
 | --- | --- | --- | ---: |
 | 1. Foundation and setup | React/Vite, FastAPI, PostgreSQL engine, five migrations, liveness and DB readiness routes, automatic OpenAPI docs, non-development rejection of default/example JWT secrets. | Structured request/error logging, broader production-safe configuration checks, deployment compose/proxy setup and broader health coverage. | 72% |
-| 2. Authentication, multi-tenancy and RBAC | Registration/login, Argon2 hashes, bearer JWT, organizations, membership roles, tenant header, member management, role tests, and CORS preflights for tenant-header PATCH/DELETE requests. | Password recovery/invitations, session revocation/rotation, rate limiting, MFA option, stronger account lifecycle, broader authorization matrix tests. | 60% |
+| 2. Authentication, multi-tenancy and RBAC | Registration/login, Argon2 hashes, bearer JWT, organizations, membership roles, tenant header, member management, role tests, CORS preflights, and a cross-tenant resource regression matrix. | Password recovery/invitations, session revocation/rotation, rate limiting, MFA option, stronger account lifecycle, broader role/action authorization matrix. | 62% |
 | 3. Patient management | Synthetic patient create/list/search/detail/edit and tenant isolation; patient directory searches by name/reference and role-gates status changes including archive. | Paginated filtering, assignment, history/clinical-record domain, reactivation policy and richer audit/authorization coverage. | 44% |
 | 4. RPM | Simulated device enrollment, observations, thresholds, alerts and acknowledgement APIs; measurements and threshold values reject NaN/infinity and validation errors omit input values. | Useful patient/vitals dashboard, trend history, supported observation catalog and clinical range/unit validation, notification/escalation workflow, device lifecycle and provider adapter. | 36% |
 | 5. AI/ML analytics | Deterministic logistic regression trained on generated operations-only data, held-out accuracy/precision/recall/Brier metrics, tenant-aggregate forecast APIs, and a dashboard forecast control. Output is synthetic and explicitly non-clinical. | Training/retraining API and persisted model/version lifecycle, broader evaluation, prediction history, richer UX, and clinical-review boundary work. No clinical prediction is implemented or validated. | 20% |
@@ -102,7 +102,8 @@ Each increment must be tested against synthetic data and explicitly identify unc
 
 ### Priority 6 — Production readiness
 
-- [ ] Add tenant-isolation/security test coverage and frontend/backend integration tests.
+- [x] Add API tenant-isolation regression coverage across patients, knowledge sources, care plans/tasks, invoices, and patient portal linked-resource reads.
+- [ ] Add broader role/action authorization coverage and frontend/backend integration tests.
 - [ ] Add structured, privacy-safe logs, health/metrics, and operational alerting without logging secrets or clinical payloads.
 - [ ] Add container/deployment configuration with explicit secret and origin requirements.
 - [ ] Document backup/restore, migration, retention, and incident procedures; verify a restore in a disposable environment.

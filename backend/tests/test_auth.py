@@ -486,6 +486,72 @@ def test_care_plans_tasks_and_portal_data_are_patient_and_tenant_scoped():
     }).status_code == 403
 
 
+def test_cross_tenant_isolation_matrix_for_patient_documents_care_billing_and_portal():
+    owner = register_and_token("isolation-owner@example.com")
+    other = register_and_token("isolation-other@example.com")
+    portal = register_and_token("isolation-portal@example.com")
+    other_workspace = client.get("/api/v1/workspaces", headers=other).json()[0]["id"]
+
+    patient = client.post("/api/v1/patients", headers=owner, json={
+        "external_id": "SYN-ISOLATION-1", "first_name": "Taylor", "last_name": "Sample",
+    }).json()
+    assert client.get(f"/api/v1/patients/{patient['id']}", headers=other).status_code == 404
+    assert client.patch(f"/api/v1/patients/{patient['id']}", headers=other, json={"status": "archived"}).status_code == 404
+    assert client.post("/api/v1/rpm/observations", headers=other, json={
+        "patient_id": patient["id"], "kind": "heart_rate", "value": 72, "unit": "bpm",
+    }).status_code == 404
+    assert client.get("/api/v1/patients", headers=other).json() == []
+
+    document = client.post("/api/v1/knowledge/documents", headers=owner, json={
+        "title": "Synthetic isolation source", "source_label": "Synthetic source",
+        "content": "Synthetic follow-up scheduling guidance for organization testing.",
+    }).json()
+    assert all(row["id"] != document["id"] for row in client.get("/api/v1/knowledge/documents", headers=other).json())
+    assert client.patch(f"/api/v1/knowledge/documents/{document['id']}", headers=other, json={"title": "Changed"}).status_code == 404
+    assert client.delete(f"/api/v1/knowledge/documents/{document['id']}", headers=other).status_code == 404
+    retrieval = client.post("/api/v1/assistant/query", headers=other, json={"question": "Synthetic follow-up scheduling"}).json()
+    assert retrieval["citations"] == []
+
+    plan = client.post("/api/v1/care/plans", headers=owner, json={
+        "patient_id": patient["id"], "title": "Synthetic isolation plan",
+    }).json()
+    task = client.post("/api/v1/care/tasks", headers=owner, json={
+        "patient_id": patient["id"], "care_plan_id": plan["id"], "title": "Synthetic isolation task",
+    }).json()
+    assert client.get("/api/v1/care/plans", headers=other).json() == []
+    assert client.get("/api/v1/care/tasks", headers=other).json() == []
+    assert client.patch(f"/api/v1/care/plans/{plan['id']}", headers=other, json={"status": "completed"}).status_code == 404
+    assert client.patch(f"/api/v1/care/tasks/{task['id']}", headers=other, json={"status": "completed"}).status_code == 404
+
+    invoice = client.post("/api/v1/billing/entries", headers=owner, json={
+        "description": "Synthetic isolation invoice", "amount_cents": 1000, "period": "2026-12",
+    }).json()
+    assert client.get("/api/v1/billing/summary", headers=other).json()["entries"] == []
+    assert client.patch(f"/api/v1/billing/entries/{invoice['id']}", headers=other, json={
+        "status": "simulated_issued",
+    }).status_code == 404
+
+    assert client.post("/api/v1/workspace/members", headers=owner, json={
+        "email": "isolation-portal@example.com", "role": "viewer",
+    }).status_code == 201
+    sibling = client.post("/api/v1/patients", headers=owner, json={
+        "external_id": "SYN-ISOLATION-2", "first_name": "Jordan", "last_name": "Sample",
+    }).json()
+    assert client.post("/api/v1/portal/access", headers=owner, json={
+        "patient_id": patient["id"], "user_email": "isolation-portal@example.com",
+    }).status_code == 201
+    portal_result = client.get("/api/v1/portal/me", headers=portal).json()
+    portal_care = client.get("/api/v1/portal/me/care", headers=portal).json()
+    assert portal_result["patient"]["id"] == patient["id"]
+    assert portal_care["patient_scope"] == "linked_patient_only"
+    assert [row["id"] for row in portal_care["care_plans"]] == [plan["id"]]
+    assert [row["id"] for row in portal_care["tasks"]] == [task["id"]]
+    assert client.get("/api/v1/portal/me", headers={**portal, "X-Organization-ID": other_workspace}).json()["patient"]["id"] == patient["id"]
+    assert client.post("/api/v1/portal/access", headers=other, json={
+        "patient_id": sibling["id"], "user_email": "isolation-portal@example.com",
+    }).status_code == 404
+
+
 def test_workspace_selection_and_member_role_management():
     owner = register_and_token("orgowner@example.com")
     teammate = register_and_token("orgteammate@example.com")
