@@ -211,3 +211,30 @@ def test_portal_cannot_link_a_user_from_another_tenant():
         "patient_id": patient["id"], "user_email": "foreignuser@example.com",
     })
     assert response.status_code == 404
+
+
+def test_workspace_selection_and_member_role_management():
+    owner = register_and_token("orgowner@example.com")
+    teammate = register_and_token("orgteammate@example.com")
+    owner_space = client.get("/api/v1/workspaces", headers=owner).json()[0]
+    added = client.post("/api/v1/workspace/members", headers=owner, json={
+        "email": "orgteammate@example.com", "role": "viewer",
+    })
+    assert added.status_code == 201
+    workspaces = client.get("/api/v1/workspaces", headers=teammate).json()
+    assert len(workspaces) == 2
+    selected = client.get("/api/v1/workspace", headers={
+        **teammate, "X-Organization-ID": owner_space["id"],
+    })
+    assert selected.json()["role"] == "viewer"
+    denied = client.post("/api/v1/patients", headers={
+        **teammate, "X-Organization-ID": owner_space["id"],
+    }, json={"external_id": "SYN-ROLE", "first_name": "Riley", "last_name": "Sample"})
+    assert denied.status_code == 403
+    updated = client.patch(f"/api/v1/workspace/members/{added.json()['user_id']}", headers=owner, json={"role": "clinician"})
+    assert updated.status_code == 200
+    removed = client.delete(f"/api/v1/workspace/members/{added.json()['user_id']}", headers=owner)
+    assert removed.status_code == 204
+    owner_member = client.get("/api/v1/workspace/members", headers=owner).json()[0]
+    last_admin = client.delete(f"/api/v1/workspace/members/{owner_member['user_id']}", headers=owner)
+    assert last_admin.status_code == 409

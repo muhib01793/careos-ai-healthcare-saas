@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_membership, require_roles
 from app.db.session import get_db
-from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceSession
+from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceSession
 
 router = APIRouter(tags=["platform"])
 
@@ -24,6 +24,15 @@ class PatientUpdate(BaseModel):
     last_name: str | None = Field(default=None, min_length=1, max_length=100)
     birth_year: int | None = Field(default=None, ge=1900, le=2100)
     status: str | None = Field(default=None, pattern="^(active|inactive|archived)$")
+
+
+class MemberCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    role: str = Field(pattern="^(admin|clinician|viewer)$")
+
+
+class MemberUpdate(BaseModel):
+    role: str = Field(pattern="^(admin|clinician|viewer)$")
 
 
 class ObservationCreate(BaseModel):
@@ -94,11 +103,72 @@ def record_audit(db: Session, membership: Membership, action: str, resource_type
                       action=action, resource_type=resource_type, resource_id=str(resource_id), details=details[:300]))
 
 
+@router.get("/workspaces")
+def list_workspaces(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.execute(select(Organization, Membership.role).join(Membership, Membership.organization_id == Organization.id)
+                      .where(Membership.user_id == user.id).order_by(Organization.name)).all()
+    return [{"id": str(organization.id), "name": organization.name, "slug": organization.slug, "role": role}
+            for organization, role in rows]
+
+
 @router.get("/workspace")
 def workspace(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     patients = db.scalar(select(func.count(Patient.id)).where(Patient.organization_id == membership.organization_id)) or 0
     return {"organization_id": str(membership.organization_id), "role": membership.role,
             "patient_count": patients, "data_notice": "Use synthetic data only. No clinical service is connected."}
+
+
+@router.get("/workspace/members")
+def list_members(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.execute(select(User.id, User.email, Membership.role, Membership.created_at)
+        .join(Membership, Membership.user_id == User.id)
+        .where(Membership.organization_id == membership.organization_id).order_by(User.email)).all()
+    return [{"user_id": str(user_id), "email": email, "role": role, "joined_at": created_at}
+            for user_id, email, role, created_at in rows]
+
+
+@router.post("/workspace/members", status_code=status.HTTP_201_CREATED)
+def add_member(payload: MemberCreate, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == payload.email.strip().lower(), User.is_active.is_(True)))
+    if user is None:
+        raise HTTPException(status_code=404, detail="Active account not found; invitations are not configured")
+    if db.scalar(select(Membership.id).where(Membership.organization_id == membership.organization_id, Membership.user_id == user.id)):
+        raise HTTPException(status_code=409, detail="Account is already a member of this organization")
+    row = Membership(organization_id=membership.organization_id, user_id=user.id, role=payload.role)
+    db.add(row)
+    db.flush()
+    record_audit(db, membership, "membership.added", "membership", row.id, f"Added member with {payload.role} role")
+    db.commit()
+    return {"user_id": str(user.id), "email": user.email, "role": row.role}
+
+
+@router.patch("/workspace/members/{user_id}")
+def update_member_role(user_id: UUID, payload: MemberUpdate, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    row = db.scalar(select(Membership).where(Membership.organization_id == membership.organization_id, Membership.user_id == user_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Organization member not found")
+    if row.role == "admin" and payload.role != "admin":
+        admins = db.scalar(select(func.count(Membership.id)).where(Membership.organization_id == membership.organization_id, Membership.role == "admin")) or 0
+        if admins <= 1:
+            raise HTTPException(status_code=409, detail="The organization must retain at least one admin")
+    row.role = payload.role
+    record_audit(db, membership, "membership.role_changed", "membership", row.id, f"Member role changed to {payload.role}")
+    db.commit()
+    return {"user_id": str(row.user_id), "role": row.role}
+
+
+@router.delete("/workspace/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_member(user_id: UUID, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    row = db.scalar(select(Membership).where(Membership.organization_id == membership.organization_id, Membership.user_id == user_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Organization member not found")
+    if row.role == "admin":
+        admins = db.scalar(select(func.count(Membership.id)).where(Membership.organization_id == membership.organization_id, Membership.role == "admin")) or 0
+        if admins <= 1:
+            raise HTTPException(status_code=409, detail="The organization must retain at least one admin")
+    record_audit(db, membership, "membership.removed", "membership", row.id, "Organization member removed")
+    db.delete(row)
+    db.commit()
 
 
 @router.get("/patients")

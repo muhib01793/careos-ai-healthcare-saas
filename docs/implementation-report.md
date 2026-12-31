@@ -11,7 +11,7 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 | Phase | Implemented | Verification and remaining work |
 | --- | --- | --- |
 | 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime and fresh `.venv`. | Frontend build and backend tests pass. PostgreSQL migration SQL generates offline. Local port 5432 is reachable but rejects the configured `careos` password, so live migrations and database CRUD are not verified. |
-| 2. Authentication, multi-tenancy and RBAC | Registration creates an organization/admin membership; legacy accounts are backfilled. Queries are tenant scoped; admin/clinician write guards exist. | Auth, tenant isolation and viewer denial tests pass. No invitations, role management UI, MFA, session revocation, or organization switching. |
+| 2. Authentication, multi-tenancy and RBAC | Registration creates an organization/admin membership; legacy accounts are backfilled. Explicit organization selection uses a validated membership header. Existing-account membership management, role changes/removal and admin/clinician write guards are implemented. | Tenant selection, viewer denial, member changes and last-admin safeguard tests pass. Email invitations, MFA and session revocation remain absent. |
 | 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. | API and isolation tests pass. Archive, consent and full patient timeline remain. Metadata audit events are recorded for core actions. |
 | 4. Remote patient monitoring | Simulated device records, observations, configurable per-kind thresholds, alert creation, acknowledgement and an open-alert work queue. | SQLite workflow tests pass. No real device adapter, telemetry ingestion, unit catalog, notification or escalation. |
 | 5. AI/ML predictive analytics | Operational counts and a transparent rule-based review queue ranked by open threshold-alert count. | No AI/ML predictions are implemented. This is not clinical decision support. Clinical predictions require a validated model and clinician review. |
@@ -25,8 +25,8 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 12 passed.
-- `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0004_audit_events`.
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 13 passed.
+- `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - `alembic upgrade head` against the local server failed with PostgreSQL `FATAL: password authentication failed for user "careos"`. No database credentials or persisted data were changed.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
 - Initial GitHub push succeeded to `https://github.com/muhib01793/careos-ai-healthcare-saas.git` at commit `ff244c1fb61274a124e60fe76b2d70137a205bc1`. A later `git ls-remote` read was blocked by network connectivity; the push itself reported `main -> main` and tracking setup.

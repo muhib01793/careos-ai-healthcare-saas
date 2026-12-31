@@ -6,7 +6,7 @@ CareOS AI is a development healthcare operations platform built with React, Type
 
 - Email/password registration and login with Argon2 password hashing and expiring bearer tokens.
 - Organization and membership creation for new users; pre-existing users receive a personal workspace during migration.
-- Role-gated writes and organization-scoped patient and RPM observation queries.
+- Explicit workspace selection, existing-account membership management and role-gated organization-scoped queries.
 - Synthetic patient directory and synthetic remote monitoring observation records.
 - Simulated device enrollment, configurable threshold rules, generated RPM alerts, and clinician acknowledgement.
 - Tenant-scoped metadata audit events for patient, RPM, portal, workflow, knowledge, billing and mapping actions.
@@ -17,7 +17,7 @@ CareOS AI is a development healthcare operations platform built with React, Type
 - Simulated billing ledger entries and tenant-scoped EHR resource mappings.
 - React sign-in and authenticated workspace with patient directory, module navigation, and simulated workflow controls.
 
-External device, EHR, voice, knowledge, and payment providers are not connected. Analytics are operational counts and threshold alerts, not AI/ML predictions. RPM observations are manually submitted synthetic records. Voice requests are queued without calls; document retrieval uses simple local keyword overlap and requires clinician review; billing entries never charge; EHR mappings never synchronize. Patient portal access uses an existing authenticated CareOS account linked by an organization administrator or clinician. Production audit trails, invitations, real provider connections, validated analytics and clinical validation remain unimplemented.
+External device, EHR, voice, knowledge, and payment providers are not connected. Analytics are operational counts and threshold alerts, not AI/ML predictions. RPM observations are manually submitted synthetic records. Voice requests are queued without calls; document retrieval uses simple local keyword overlap and requires clinician review; billing entries never charge; EHR mappings never synchronize. Patient portal access uses an existing authenticated CareOS account linked by an organization administrator or clinician. Email invitations, real provider connections, validated analytics and clinical validation remain unimplemented.
 
 ## Requirements and local setup (PowerShell)
 

@@ -9,7 +9,7 @@ const queryClient = new QueryClient()
 function App() {
   const [authenticated, setAuthenticated] = React.useState(Boolean(sessionStorage.getItem('careos_access_token')))
   if (!authenticated) return <AuthPage onAuthenticated={() => setAuthenticated(true)} />
-  return <Workspace onSignOut={() => { sessionStorage.removeItem('careos_access_token'); setAuthenticated(false) }} />
+  return <Workspace onSignOut={() => { sessionStorage.removeItem('careos_access_token'); sessionStorage.removeItem('careos_organization_id'); setAuthenticated(false) }} />
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><QueryClientProvider client={queryClient}><App /></QueryClientProvider></React.StrictMode>)

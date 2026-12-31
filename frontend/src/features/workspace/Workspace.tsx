@@ -5,11 +5,14 @@ import './module.css'
 
 type Patient = { id: string; external_id: string; first_name: string; last_name: string; birth_year?: number; is_synthetic: boolean }
 type Summary = { patient_count: number; role: string; data_notice: string }
+type WorkspaceOption = { id: string; name: string; role: string }
 const sections = ['Overview', 'Patients', 'RPM monitoring', 'AI analytics', 'Voice agents', 'Clinical assistant', 'Patient portal', 'Billing', 'Integrations']
 
 export function Workspace({ onSignOut }: { onSignOut: () => void }) {
   const [section, setSection] = useState('Overview')
   const [summary, setSummary] = useState<Summary | null>(null)
+  const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([])
+  const [selectedWorkspace, setSelectedWorkspace] = useState('')
   const [patients, setPatients] = useState<Patient[]>([])
   const [moduleData, setModuleData] = useState<unknown>(null)
   const [error, setError] = useState('')
@@ -19,6 +22,13 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
 
   async function refresh() {
     try {
+      const available = (await api.get('/workspaces')).data as WorkspaceOption[]
+      setWorkspaces(available)
+      const preferred = sessionStorage.getItem('careos_organization_id')
+      const selected = available.find(item => item.id === preferred) ?? available[0]
+      if (!selected) throw new Error('No organization is associated with this account')
+      sessionStorage.setItem('careos_organization_id', selected.id)
+      setSelectedWorkspace(selected.id)
       const [workspace, records] = await Promise.all([api.get('/workspace'), api.get('/patients')])
       setSummary(workspace.data)
       setPatients(records.data)
@@ -113,7 +123,7 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
       <div className="workspace-label">WORKSPACE</div><nav>{sections.map((item, index) => <button key={item} className={section === item ? 'nav-item active' : 'nav-item'} onClick={() => void showSection(item)}><span className="nav-icon">{['⌂','○','⌁','◫','◉','✳','♡','$','↗'][index]}</span>{item}</button>)}</nav>
       <div className="sidebar-bottom"><div className="secure-chip"><span className="status-dot"/> Development environment</div><button className="sign-out" onClick={onSignOut}>Sign out</button></div>
     </aside>
-    <main className="workspace-main"><header className="topbar"><div><span className="eyebrow">CARE OPERATIONS</span><h1>{section}</h1></div><div className="profile-chip"><span className="avatar">{summary?.role?.slice(0, 1).toUpperCase() ?? 'C'}</span><span>{summary?.role ?? 'Loading'} <small>workspace role</small></span></div></header>
+    <main className="workspace-main"><header className="topbar"><div><span className="eyebrow">CARE OPERATIONS</span><h1>{section}</h1></div><div className="profile-chip"><span className="avatar">{summary?.role?.slice(0, 1).toUpperCase() ?? 'C'}</span><span>{summary?.role ?? 'Loading'} <small>workspace role</small></span><select aria-label="Select organization workspace" value={selectedWorkspace} onChange={event => { sessionStorage.setItem('careos_organization_id', event.target.value); setSelectedWorkspace(event.target.value); void refresh() }}>{workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name} · {workspace.role}</option>)}</select></div></header>
       <div className="content-area"><div className="notice-banner"><span>ⓘ</span><div><strong>Synthetic data environment</strong><p>{summary?.data_notice ?? 'Loading organization workspace…'}</p></div></div>
         {error && <div className="workspace-message" role="status">{error}<button onClick={() => setError('')} aria-label="Dismiss">×</button></div>}
         <div className="welcome-row"><div><div className="eyebrow">YOUR ORGANIZATION</div><h2>Care operations at a glance</h2><p>Manage synthetic patient records and review platform capabilities.</p></div><button className="primary-action" onClick={() => void addDemoPatient()} disabled={busy}>{busy ? 'Adding…' : '+ Add sample patient'}</button></div>
