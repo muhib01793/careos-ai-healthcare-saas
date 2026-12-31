@@ -4,6 +4,7 @@ Audit date: 2026-12-31
 Repository: `D:\CareOS AI`
 Branch: `main`
 Audited baseline: `b8ee80895f1cd9736a5d08325ad6f85e67ebf520`
+Current verified `origin/main`: `48d0291321b07e68a06e05f6d4fa742cdc4d50ba`
 
 ## Verified baseline
 
@@ -45,3 +46,54 @@ Overall estimate: **32%** of the pasted full-project scope, calculated as the me
 10. Phase 10 deployment, security, operations and end-to-end validation.
 
 Each increment must be tested against synthetic data and explicitly identify unconfigured providers. No real clinical decision, external billing, telephony, device feed or EHR sync is claimed by this audit.
+
+## Detailed remaining-task checklist
+
+### Priority 1 — AI/ML analytics (highest priority)
+
+- [ ] Define and document a non-clinical prediction target; explicitly prohibit diagnosis, deterioration, or treatment outputs.
+- [ ] Create a reproducible synthetic dataset generator with fixed seeds and clear feature/label definitions.
+- [ ] Train a baseline model and keep a held-out synthetic evaluation split.
+- [ ] Report suitable evaluation metrics, dataset size, model version, and limitations; reject degenerate training data.
+- [ ] Add validated training, evaluation, and prediction APIs with tenant authorization and audit events where persisted tenant data is used.
+- [ ] Add prediction history only if the schema and retention model are defined; use an additive migration and test it on SQLite and PostgreSQL.
+- [ ] Add a frontend view that labels every output synthetic and requires clinician review before any clinical interpretation.
+- [ ] Add tests for evaluation quality, invalid input, tenant boundaries, and the no-clinical-decision-support contract.
+
+### Priority 2 — Clinical assistant and RAG
+
+- [ ] Add bounded document ingestion, update/delete lifecycle, and validation for content size/type.
+- [ ] Improve retrieval ranking and test citation coverage, tenant isolation, and prompt/document injection boundaries.
+- [ ] Add a provider interface with a clearly labeled local/simulated path when no LLM credentials exist.
+- [ ] Add grounded summary and note-draft APIs that return source citations and an explicit clinician-approval state.
+- [ ] Add tests that prevent uncited clinical assertions and verify cross-tenant documents never appear.
+
+### Priority 3 — Voice agents
+
+- [ ] Define provider and simulated adapter protocols with no implicit external calls.
+- [ ] Add durable status transitions, outcome metadata, conversation history boundaries, retry rules, and audit events.
+- [ ] Add consent and human-escalation state before any real-provider adapter is enabled.
+- [ ] Add tests for simulated mode, provider failures, tenant isolation, and no-call behavior.
+
+### Priority 4 — Patient portal and care management
+
+- [ ] Define patient-specific identity verification and portal session/revocation behavior.
+- [ ] Add care-plan, task, appointment, and follow-up models through additive migrations.
+- [ ] Enforce patient-scoped authorization for every route and add cross-patient/cross-tenant denial tests.
+- [ ] Build portal and clinician workflows in the frontend and verify them against the API.
+
+### Priority 5 — Billing and EHR
+
+- [ ] Add invoice lifecycle and immutable ledger/audit behavior; retain simulated payment status until a sandbox is configured.
+- [ ] Define FHIR resource mapping/versioning and validation contracts before transport code.
+- [ ] Add import/export job states, idempotency, reconciliation, and safe failure recovery.
+- [ ] Add frontend workflows and tests proving no external charge or synchronization occurs in simulated mode.
+
+### Priority 6 — Production readiness
+
+- [ ] Add tenant-isolation/security test coverage and frontend/backend integration tests.
+- [ ] Add structured, privacy-safe logs, health/metrics, and operational alerting without logging secrets or clinical payloads.
+- [ ] Add container/deployment configuration with explicit secret and origin requirements.
+- [ ] Document backup/restore, migration, retention, and incident procedures; verify a restore in a disposable environment.
+- [ ] Add CI for backend tests, frontend type/build checks, migration checks, and dependency review.
+- [ ] Complete independent privacy/security and clinical validation before any real-patient use; do not claim HIPAA compliance without evidence.

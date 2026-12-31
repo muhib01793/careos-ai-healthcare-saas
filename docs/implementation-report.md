@@ -42,7 +42,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - Configuration tests verify production rejects built-in/example secrets while development defaults remain available; these remain part of the 24 passing backend tests.
 - RPM tests reject NaN/infinite measurements and thresholds; validation responses omit the submitted values, included in the 24 passing backend tests.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
-- GitHub `main` was independently verified at `51b74e16417e92796157f6a47da5b0a4eaecce14` before the current patient status UI change.
+- GitHub `main` was independently verified at `48d0291321b07e68a06e05f6d4fa742cdc4d50ba` at the start of this continuation.
 
 ## Service boundaries
 
