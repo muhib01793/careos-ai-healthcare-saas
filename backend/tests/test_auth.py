@@ -1,0 +1,116 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
+from sqlalchemy.pool import StaticPool
+
+from app.db.base import Base
+from app.db.session import get_db
+from app.models import Membership
+from app.main import app
+
+engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+TestSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+@pytest.fixture(autouse=True)
+def test_database():
+    Base.metadata.create_all(engine)
+
+    def override_get_db():
+        db = TestSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    yield
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(engine)
+
+
+client = TestClient(app)
+
+
+def test_health():
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_me_requires_bearer_token():
+    response = client.get("/api/v1/auth/me")
+    assert response.status_code == 401
+
+
+def test_register_login_and_get_current_user():
+    payload = {"email": "clinician@example.com", "password": "a-long-development-password"}
+    created = client.post("/api/v1/auth/register", json=payload)
+    assert created.status_code == 201
+    assert "password" not in created.json()
+
+    token_response = client.post("/api/v1/auth/login", json=payload)
+    assert token_response.status_code == 200
+    token = token_response.json()["access_token"]
+    current = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert current.status_code == 200
+    assert current.json()["email"] == payload["email"]
+
+
+def test_duplicate_registration_and_wrong_password_are_rejected():
+    payload = {"email": "same@example.com", "password": "a-long-development-password"}
+    assert client.post("/api/v1/auth/register", json=payload).status_code == 201
+    assert client.post("/api/v1/auth/register", json=payload).status_code == 409
+    wrong = {"email": payload["email"], "password": "incorrect-password-123"}
+    assert client.post("/api/v1/auth/login", json=wrong).status_code == 401
+
+
+def register_and_token(email: str):
+    credentials = {"email": email, "password": "a-long-development-password"}
+    assert client.post("/api/v1/auth/register", json=credentials).status_code == 201
+    token = client.post("/api/v1/auth/login", json=credentials).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_tenants_cannot_read_each_others_patients():
+    one = register_and_token("one@example.test")
+    two = register_and_token("two@example.test")
+    created = client.post("/api/v1/patients", headers=one, json={
+        "external_id": "SYN-001", "first_name": "Avery", "last_name": "Example", "birth_year": 1980,
+    })
+    assert created.status_code == 201
+    assert created.json()["is_synthetic"] is True
+    assert len(client.get("/api/v1/patients", headers=one).json()) == 1
+    assert client.get("/api/v1/patients", headers=two).json() == []
+    assert client.get("/api/v1/analytics/summary", headers=two).json()["patients"] == 0
+
+
+def test_patient_role_boundary_and_rpm_patient_scope():
+    headers = register_and_token("clinician2@example.test")
+    patient = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-002", "first_name": "Robin", "last_name": "Example",
+    }).json()
+    observation = client.post("/api/v1/rpm/observations", headers=headers, json={
+        "patient_id": patient["id"], "kind": "blood_pressure_systolic", "value": 121, "unit": "mmHg",
+    })
+    assert observation.status_code == 201
+    assert observation.json()["source"] == "simulated"
+    assert len(client.get("/api/v1/rpm/observations", headers=headers).json()) == 1
+    assert client.get("/api/v1/voice/status", headers=headers).json()["available"] is False
+    assert client.get("/api/v1/billing/summary", headers=headers).json()["simulated"] is True
+
+
+def test_viewer_cannot_create_patient():
+    headers = register_and_token("viewer@example.test")
+    db = TestSession()
+    membership = db.scalar(select(Membership))
+    assert membership is not None
+    membership.role = "viewer"
+    db.commit()
+    db.close()
+    response = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-VIEW", "first_name": "Casey", "last_name": "Viewer",
+    })
+    assert response.status_code == 403
