@@ -8,6 +8,8 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 
 ## Ten-phase status
 
+The detailed remaining-work audit and sequencing are maintained in [project-completion-audit.md](project-completion-audit.md).
+
 | Phase | Implemented | Verification and remaining work |
 | --- | --- | --- |
 | 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime and fresh `.venv`. | Frontend build and backend tests pass. PostgreSQL 18.6 connection verified; migrations through `0005_membership_unique` applied and catalog-checked. |
@@ -32,6 +34,7 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 - Pre-migration read-only inspection confirmed PostgreSQL 18.6, database/user `careos`, no application tables, and no `alembic_version` table.
 - `.venv/Scripts/alembic.exe upgrade head` completed migrations `0001_users` through `0005_membership_unique` on the dedicated empty CareOS database.
 - Post-migration read-only inspection confirmed revision `0005_membership_unique`, all 16 expected tables, all 16 primary keys, all 9 expected unique constraints, all 21 named migration indexes, and all 22 foreign keys. No unexpected user-schema tables were found.
+- A later read-only row-count check confirmed all 15 application tables are empty; no data was changed.
 - The application SQLAlchemy engine successfully queried `current_database()`, `current_user`, and PostgreSQL version after migration.
 - Backend tests after migration: 13 passed (SQLite-isolated tests).
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.

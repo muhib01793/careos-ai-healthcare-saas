@@ -1,0 +1,47 @@
+# CareOS AI project completion audit
+
+Audit date: 2026-12-31
+Repository: `D:\CareOS AI`
+Branch: `main`
+Audited baseline: `b8ee80895f1cd9736a5d08325ad6f85e67ebf520`
+
+## Verified baseline
+
+- The working tree was clean and `origin/main` matched the audited commit.
+- PostgreSQL 18.6 is reachable through the application settings at `localhost:5432`, database/user `careos`.
+- Alembic reports `0005_membership_unique`.
+- All 15 application tables and `alembic_version` exist. The 15 application tables currently contain zero rows; this check read counts only and did not change data.
+- Backend test baseline: 13 passed; one Starlette/httpx deprecation warning.
+- The frontend has an authenticated React workspace and TypeScript/Vite production build configuration. UI integration for several service areas remains summary/JSON oriented rather than complete operational workflows.
+
+## Phase-by-phase remaining work
+
+| Phase | Verified in repository | Remaining implementation | Estimate |
+| --- | --- | --- | ---: |
+| 1. Foundation and setup | React/Vite, FastAPI, PostgreSQL engine, five migrations, basic health route, automatic OpenAPI docs. | Database readiness endpoint, structured request/error logging, production-safe configuration checks, deployment compose/proxy setup, health coverage. Begin here with readiness. | 65% |
+| 2. Authentication, multi-tenancy and RBAC | Registration/login, Argon2 hashes, bearer JWT, organizations, membership roles, tenant header, member management, role tests. | Password recovery/invitations, session revocation/rotation, rate limiting, MFA option, stronger account lifecycle, broader authorization matrix tests. | 60% |
+| 3. Patient management | Synthetic patient create/list/search/detail/edit and tenant isolation. | Paginated filtering, assignment, history/clinical-record domain, archive workflow, patient-focused UI, richer audit and authorization coverage. | 40% |
+| 4. RPM | Simulated device enrollment, observations, thresholds, alerts and acknowledgement APIs. | Useful patient/vitals dashboard, trend history, supported observation catalog and validation, notification/escalation workflow, device lifecycle and provider adapter. | 35% |
+| 5. AI/ML analytics | Counts and a transparent open-alert review queue only. | Synthetic dataset pipeline, baseline model, train/evaluate/version model, metrics and explainability, prediction history/API/dashboard, clinician-review boundary tests. No clinical prediction is validated today. | 10% |
+| 6. AI voice agents | Persisted simulated workflow request/session records. | Provider protocol and sandbox adapter, outcomes/transcript model, retry/error handling, patient consent, human escalation and real-provider integration tests. No calls are made today. | 15% |
+| 7. Clinical assistant and RAG | Tenant-scoped text sources and keyword-overlap retrieval with citations/review flag. | Document lifecycle/processing, retrieval evaluation and stronger ranking, LLM provider abstraction, grounded answer/note drafts, clinician approval, prompt/data safety tests. No generated clinical answers today. | 25% |
+| 8. Care management and patient portal | Existing-account link to one patient and scoped read endpoint. | Patient identity/onboarding, portal-specific session and permissions, care plans/tasks/appointments/messages, secure document access and end-to-end portal flows. | 15% |
+| 9. Billing and EHR | Simulated ledger entries and local EHR mapping records. | Invoice lifecycle and UI, payment gateway sandbox/real adapter, import/export jobs, FHIR adapter contract, mapping validation/reconciliation, sync status/error recovery. No external charges or sync today. | 25% |
+| 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
+
+Overall estimate: **31%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
+
+## Implementation order
+
+1. Phase 1 readiness/error reporting and configuration hardening.
+2. Phase 2 account lifecycle and session safety.
+3. Phase 3 patient assignments, history and usable UI.
+4. Phase 4 observation validation/trends/alert workflow.
+5. Phase 5 evaluated non-autonomous model workflow.
+6. Phase 6 provider boundary and simulated outcomes.
+7. Phase 7 document pipeline and grounded clinician-reviewed drafts.
+8. Phase 8 patient identity and care management.
+9. Phase 9 invoice lifecycle and EHR adapter boundaries.
+10. Phase 10 deployment, security, operations and end-to-end validation.
+
+Each increment must be tested against synthetic data and explicitly identify unconfigured providers. No real clinical decision, external billing, telephony, device feed or EHR sync is claimed by this audit.
