@@ -43,18 +43,19 @@ def test_health():
     assert response.json()["status"] == "ok"
 
 
+@pytest.mark.parametrize("origin", ["http://localhost:5173", "http://127.0.0.1:5173"])
 @pytest.mark.parametrize("method", ["PATCH", "DELETE"])
-def test_cors_allows_workspace_mutation_preflight(method):
+def test_cors_allows_workspace_mutation_preflight(method, origin):
     response = client.options(
         "/api/v1/workspace/members/00000000-0000-0000-0000-000000000000",
         headers={
-            "Origin": "http://localhost:5173",
+            "Origin": origin,
             "Access-Control-Request-Method": method,
             "Access-Control-Request-Headers": "authorization,content-type,x-organization-id",
         },
     )
     assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert response.headers["access-control-allow-origin"] == origin
     assert method in response.headers["access-control-allow-methods"]
     allowed_headers = response.headers["access-control-allow-headers"].lower()
     assert "x-organization-id" in allowed_headers

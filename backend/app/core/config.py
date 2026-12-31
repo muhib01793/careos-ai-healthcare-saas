@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     secret_key: str = "development-only-change-this-secret-key"
     access_token_expire_minutes: int = 30
     database_url: str = "postgresql+psycopg://careos:careos_dev_only@localhost:5432/careos"
-    frontend_origins: str = "http://localhost:5173"
+    frontend_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     llm_provider: str = "disabled"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = ""
