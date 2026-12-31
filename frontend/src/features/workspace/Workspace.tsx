@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import './workspace.css'
+import './module.css'
 
 type Patient = { id: string; external_id: string; first_name: string; last_name: string; birth_year?: number; is_synthetic: boolean }
 type Summary = { patient_count: number; role: string; data_notice: string }
@@ -10,8 +11,11 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
   const [section, setSection] = useState('Overview')
   const [summary, setSummary] = useState<Summary | null>(null)
   const [patients, setPatients] = useState<Patient[]>([])
+  const [moduleData, setModuleData] = useState<unknown>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [question, setQuestion] = useState('')
+  const [portalEmail, setPortalEmail] = useState('')
 
   async function refresh() {
     try {
@@ -37,33 +41,71 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
 
   async function showSection(name: string) {
     setSection(name)
+    setModuleData(null)
+    setError('')
     if (name === 'RPM monitoring') {
-      try { const result = await api.get('/rpm/observations'); setError(`${result.data.length} recorded observations. Device feeds are simulated and no devices are connected.`) }
+      try {
+        const [observations, alerts, devices, thresholds] = await Promise.all([api.get('/rpm/observations'), api.get('/rpm/alerts'), api.get('/rpm/devices'), api.get('/rpm/thresholds')])
+        setModuleData({ observations: observations.data, alerts: alerts.data, devices: devices.data, thresholds: thresholds.data, simulated: true })
+      }
       catch { setError('RPM data could not be loaded.') }
     }
     if (name === 'AI analytics') {
-      try { const result = await api.get('/analytics/summary'); setError(result.data.message) }
+      try { const [summaryResult, priorities] = await Promise.all([api.get('/analytics/summary'), api.get('/analytics/monitoring-priorities')]); setModuleData({ summary: summaryResult.data, monitoring_priorities: priorities.data }) }
       catch { setError('Analytics summary could not be loaded.') }
     }
     if (name === 'Voice agents') {
-      const result = await api.get('/voice/status'); setError(result.data.message)
+      try { const [status, sessions] = await Promise.all([api.get('/voice/status'), api.get('/voice/sessions')]); setModuleData({ status: status.data, sessions: sessions.data }) }
+      catch { setError('Voice workflow status could not be loaded.') }
     }
     if (name === 'Clinical assistant') {
-      try { const result = await api.post('/assistant/query', { question: 'What clinical knowledge services are configured?' }); setError(result.data.answer) }
+      try { const result = await api.get('/knowledge/documents'); setModuleData({ documents: result.data, retrieval: 'tenant-scoped local keyword matching', clinician_review_required: true }) }
       catch { setError('Assistant status could not be loaded.') }
     }
     if (name === 'Patient portal') {
-      try { const result = await api.get('/portal/me'); setError(result.data.message) }
-      catch { setError('Portal status could not be loaded.') }
+      try { const result = await api.get('/portal/me'); setModuleData(result.data) }
+      catch { setError('No linked patient identity was found for this account. A clinician or administrator must grant access.') }
     }
     if (name === 'Billing') {
-      try { const result = await api.get('/billing/summary'); setError(result.data.message) }
+      try { const result = await api.get('/billing/summary'); setModuleData(result.data) }
       catch { setError('Billing status could not be loaded.') }
     }
     if (name === 'Integrations') {
-      try { const result = await api.get('/integrations'); setError(`${result.data.length} integration configurations. External connections are simulated.`) }
+      try { const [integrations, mappings, audit] = await Promise.all([api.get('/integrations'), api.get('/ehr/mappings'), summary?.role === 'admin' ? api.get('/audit/events') : Promise.resolve({ data: [] })]); setModuleData({ integrations: integrations.data, ehr_mappings: mappings.data, audit_events: audit.data, external_sync_enabled: false }) }
       catch { setError('Integration status could not be loaded.') }
     }
+  }
+
+  async function addSectionSample() {
+    setBusy(true)
+    try {
+      if (section === 'Patients') { await addDemoPatient(); return }
+      if (section === 'RPM monitoring') {
+        if (!patients.length) { setError('Add a synthetic patient before enrolling a simulated device.'); return }
+        const key = `SIM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+        await api.post('/rpm/devices', { patient_id: patients[0].id, device_key: key, device_type: 'vital_signs_monitor' })
+        await api.post('/rpm/thresholds', { kind: 'heart_rate', operator: 'gt', threshold: 120, unit: 'bpm' }).catch(() => undefined)
+        await showSection(section)
+      } else if (section === 'Voice agents') {
+        await api.post('/voice/sessions', { patient_id: patients[0]?.id ?? null, purpose: 'check_in' })
+        await showSection(section)
+      } else if (section === 'Clinical assistant') {
+        await api.post('/knowledge/documents', { title: 'Synthetic care operations guide', source_label: 'CareOS demo content', content: 'Synthetic patient onboarding workflow is reviewed by the care team. This example is operational training content and contains no medical guidance.' })
+        await showSection(section)
+      } else if (section === 'Billing') {
+        await api.post('/billing/entries', { description: 'Synthetic development usage', amount_cents: 1299, period: '2026-12' })
+        await showSection(section)
+      } else if (section === 'Integrations') {
+        await api.post('/integrations', { category: 'ehr', provider: 'FHIR adapter demo' })
+        await showSection(section)
+      } else if (section === 'Patient portal') {
+        if (!patients.length || !portalEmail.trim()) { setError('Choose a synthetic patient and enter the existing portal user email.'); return }
+        await api.post('/portal/access', { patient_id: patients[0].id, user_email: portalEmail.trim() })
+        setPortalEmail('')
+        setError('Patient portal access was linked to the selected synthetic record.')
+      }
+    } catch { setError(`Could not add the simulated ${section.toLowerCase()} item. Check the organization role and API connection.`) }
+    finally { setBusy(false) }
   }
 
   return <div className="app-shell">
@@ -76,9 +118,13 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
         {error && <div className="workspace-message" role="status">{error}<button onClick={() => setError('')} aria-label="Dismiss">×</button></div>}
         <div className="welcome-row"><div><div className="eyebrow">YOUR ORGANIZATION</div><h2>Care operations at a glance</h2><p>Manage synthetic patient records and review platform capabilities.</p></div><button className="primary-action" onClick={() => void addDemoPatient()} disabled={busy}>{busy ? 'Adding…' : '+ Add sample patient'}</button></div>
         <div className="metric-grid"><article className="metric-card"><span>Patient records</span><strong>{summary?.patient_count ?? '—'}</strong><small>In this organization</small></article><article className="metric-card"><span>Monitoring devices</span><strong>0</strong><small>No provider connected</small></article><article className="metric-card"><span>Open alerts</span><strong>0</strong><small>No alert rules configured</small></article><article className="metric-card"><span>Connected services</span><strong>0</strong><small>Integration setup required</small></article></div>
-        <section className="panel"><div className="panel-heading"><div><h3>Patient directory</h3><p>Records are synthetic and scoped to your organization.</p></div><button className="plain-action" onClick={() => void refresh()}>Refresh</button></div>
+        {(section === 'Overview' || section === 'Patients') && <section className="panel"><div className="panel-heading"><div><h3>Patient directory</h3><p>Records are synthetic and scoped to your organization.</p></div><button className="plain-action" onClick={() => void refresh()}>Refresh</button></div>
           {patients.length ? <div className="table-wrap"><table><thead><tr><th>Patient</th><th>Reference</th><th>Birth year</th><th>Data type</th><th>Status</th></tr></thead><tbody>{patients.map(patient => <tr key={patient.id}><td><span className="patient-avatar">{patient.first_name[0]}{patient.last_name[0]}</span><strong>{patient.first_name} {patient.last_name}</strong></td><td>{patient.external_id}</td><td>{patient.birth_year ?? '—'}</td><td><span className="tag">Synthetic</span></td><td><span className="active-status">Active</span></td></tr>)}</tbody></table></div> : <div className="empty-state"><span className="empty-icon">○</span><strong>No patient records yet</strong><p>Add a synthetic sample to explore the patient directory.</p></div>}
-        </section>
+        </section>}
+        {section !== 'Overview' && section !== 'Patients' && <section className="panel module-panel"><div className="panel-heading"><div><h3>{section} workspace</h3><p>Organization-scoped results. External services are marked simulated.</p></div>{['RPM monitoring','Voice agents','Clinical assistant','Billing','Integrations'].includes(section) && <button className="primary-action" disabled={busy} onClick={() => void addSectionSample()}>{busy ? 'Working…' : section === 'RPM monitoring' ? '+ Enroll simulated device' : section === 'Voice agents' ? '+ Queue check-in' : section === 'Clinical assistant' ? '+ Add sample source' : section === 'Billing' ? '+ Add simulated entry' : '+ Add demo connection'}</button>}</div>
+          {section === 'Clinical assistant' && <form className="module-form" onSubmit={async (event) => { event.preventDefault(); try { const result = await api.post('/assistant/query', { question }); setModuleData(result.data) } catch { setError('Knowledge retrieval failed.') } }}><input aria-label="Question for source retrieval" value={question} onChange={event => setQuestion(event.target.value)} placeholder="Search organization-approved sources" maxLength={2000} /><button className="plain-action" type="submit">Retrieve sources</button><small>Keyword retrieval only. Review cited source material before any clinical use.</small></form>}
+          {section === 'Patient portal' && <div className="module-form"><input aria-label="Portal user email" type="email" value={portalEmail} onChange={event => setPortalEmail(event.target.value)} placeholder="Existing account email to link" /><button className="plain-action" disabled={busy} onClick={() => void addSectionSample()}>Grant access to first listed patient</button><small>Links an existing account to a synthetic patient record; the account can then read only that linked record.</small></div>}
+          <pre>{moduleData ? JSON.stringify(moduleData, null, 2) : 'Loading module data…'}</pre></section>}
         <div className="capability-note"><strong>Platform services</strong><p>Voice, clinical retrieval, patient portal, billing and external EHR/device connections are currently simulated or unavailable. Analytics are operational counts only, not clinical predictions.</p></div>
       </div>
     </main>

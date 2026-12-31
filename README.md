@@ -8,12 +8,16 @@ CareOS AI is a development healthcare operations platform built with React, Type
 - Organization and membership creation for new users; pre-existing users receive a personal workspace during migration.
 - Role-gated writes and organization-scoped patient and RPM observation queries.
 - Synthetic patient directory and synthetic remote monitoring observation records.
-- Operational patient/observation counts, with no predictive clinical model.
-- Integration configuration records that clearly remain simulated.
-- Explicit unavailable/simulated status APIs for voice, clinical knowledge, patient portal, and billing.
-- React sign-in and authenticated workspace with patient directory and capability status.
+- Simulated device enrollment, configurable threshold rules, generated RPM alerts, and clinician acknowledgement.
+- Tenant-scoped metadata audit events for patient, RPM, portal, workflow, knowledge, billing and mapping actions.
+- A rule-based monitoring review queue based on open alerts; it is not a predictive model or diagnosis.
+- Tenant-scoped keyword retrieval over organization-managed sources, returning source excerpts and citations for clinician review. It does not generate clinical recommendations.
+- Queued voice workflow requests that never place calls without a provider.
+- Patient identity links that limit portal reads to one linked patient record.
+- Simulated billing ledger entries and tenant-scoped EHR resource mappings.
+- React sign-in and authenticated workspace with patient directory, module navigation, and simulated workflow controls.
 
-External device, EHR, voice, knowledge, and payment providers are not connected. The clinical assistant does not provide clinical answers. RPM observations are manually submitted synthetic records; there is no device enrollment, alerting, or care-team escalation workflow. Patient portal identity separation, billing transactions, RAG ingestion/retrieval, voice sessions, production audit trails, and validated analytics remain unimplemented.
+External device, EHR, voice, knowledge, and payment providers are not connected. Analytics are operational counts and threshold alerts, not AI/ML predictions. RPM observations are manually submitted synthetic records. Voice requests are queued without calls; document retrieval uses simple local keyword overlap and requires clinician review; billing entries never charge; EHR mappings never synchronize. Patient portal access uses an existing authenticated CareOS account linked by an organization administrator or clinician. Production audit trails, invitations, real provider connections, validated analytics and clinical validation remain unimplemented.
 
 ## Requirements and local setup (PowerShell)
 
@@ -49,7 +53,7 @@ cd frontend
 npm.cmd run build
 ```
 
-The backend tests use an in-memory SQLite database and cover authentication, tenant separation, patient creation, and simulated RPM observations. The production migration targets PostgreSQL. Do not use real patient information or credentials.
+The backend tests use an in-memory SQLite database and cover authentication, tenant separation, patient creation, RBAC, threshold alerts, retrieval citations, portal links, and simulated voice, billing and EHR workflows. PostgreSQL migration SQL generation is checked separately. Do not use real patient information or credentials.
 
 ## Phase review
 

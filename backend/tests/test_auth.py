@@ -75,8 +75,8 @@ def register_and_token(email: str):
 
 
 def test_tenants_cannot_read_each_others_patients():
-    one = register_and_token("one@example.test")
-    two = register_and_token("two@example.test")
+    one = register_and_token("one@example.com")
+    two = register_and_token("two@example.com")
     created = client.post("/api/v1/patients", headers=one, json={
         "external_id": "SYN-001", "first_name": "Avery", "last_name": "Example", "birth_year": 1980,
     })
@@ -84,11 +84,24 @@ def test_tenants_cannot_read_each_others_patients():
     assert created.json()["is_synthetic"] is True
     assert len(client.get("/api/v1/patients", headers=one).json()) == 1
     assert client.get("/api/v1/patients", headers=two).json() == []
+    assert client.get(f"/api/v1/patients/{created.json()['id']}", headers=two).status_code == 404
     assert client.get("/api/v1/analytics/summary", headers=two).json()["patients"] == 0
 
 
+def test_patient_updates_are_tenant_scoped_and_audited():
+    headers = register_and_token("patientupdate@example.com")
+    created = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-UPD", "first_name": "Jamie", "last_name": "Sample",
+    }).json()
+    updated = client.patch(f"/api/v1/patients/{created['id']}", headers=headers, json={"status": "inactive"})
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "inactive"
+    events = client.get("/api/v1/audit/events", headers=headers).json()
+    assert {event["action"] for event in events} == {"patient.updated", "patient.created"}
+
+
 def test_patient_role_boundary_and_rpm_patient_scope():
-    headers = register_and_token("clinician2@example.test")
+    headers = register_and_token("clinician2@example.com")
     patient = client.post("/api/v1/patients", headers=headers, json={
         "external_id": "SYN-002", "first_name": "Robin", "last_name": "Example",
     }).json()
@@ -103,7 +116,7 @@ def test_patient_role_boundary_and_rpm_patient_scope():
 
 
 def test_viewer_cannot_create_patient():
-    headers = register_and_token("viewer@example.test")
+    headers = register_and_token("viewer@example.com")
     db = TestSession()
     membership = db.scalar(select(Membership))
     assert membership is not None
@@ -114,3 +127,87 @@ def test_viewer_cannot_create_patient():
         "external_id": "SYN-VIEW", "first_name": "Casey", "last_name": "Viewer",
     })
     assert response.status_code == 403
+
+
+def test_rpm_threshold_generates_tenant_scoped_acknowledgeable_alert():
+    headers = register_and_token("alerts@example.com")
+    patient = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-ALERT", "first_name": "Taylor", "last_name": "Example",
+    }).json()
+    rule = client.post("/api/v1/rpm/thresholds", headers=headers, json={
+        "kind": "heart_rate", "operator": "gt", "threshold": 100, "unit": "bpm",
+    })
+    assert rule.status_code == 201
+    device = client.post("/api/v1/rpm/devices", headers=headers, json={
+        "patient_id": patient["id"], "device_key": "SIM-HEART-1", "device_type": "heart_rate_monitor",
+    })
+    assert device.status_code == 201
+    assert device.json()["simulated"] is True
+    observation = client.post("/api/v1/rpm/observations", headers=headers, json={
+        "patient_id": patient["id"], "kind": "heart_rate", "value": 112, "unit": "bpm",
+    })
+    assert observation.status_code == 201
+    alerts = client.get("/api/v1/rpm/alerts", headers=headers).json()
+    assert len(alerts) == 1
+    priorities = client.get("/api/v1/analytics/monitoring-priorities", headers=headers).json()
+    assert priorities["clinical_decision_support"] is False
+    assert priorities["review_items"][0]["open_alerts"] == 1
+    acknowledged = client.post(f"/api/v1/rpm/alerts/{alerts[0]['id']}/acknowledge", headers=headers)
+    assert acknowledged.json()["status"] == "acknowledged"
+
+
+def test_knowledge_retrieval_cites_only_current_tenant_documents():
+    one = register_and_token("knowledge1@example.com")
+    two = register_and_token("knowledge2@example.com")
+    added = client.post("/api/v1/knowledge/documents", headers=one, json={
+        "title": "Synthetic onboarding guide", "source_label": "Development handbook",
+        "content": "Synthetic patient enrollment review is performed by the care team.",
+    })
+    assert added.status_code == 201
+    result = client.post("/api/v1/assistant/query", headers=one, json={"question": "How is synthetic patient enrollment reviewed?"}).json()
+    assert len(result["citations"]) == 1
+    assert result["review_required"] is True
+    other = client.post("/api/v1/assistant/query", headers=two, json={"question": "How is synthetic patient enrollment reviewed?"}).json()
+    assert other["citations"] == []
+    assert other["clinical_guidance"] is False
+
+
+def test_voice_billing_ehr_and_patient_portal_workflows_are_explicitly_simulated():
+    headers = register_and_token("workflow@example.com")
+    patient = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-WF", "first_name": "Morgan", "last_name": "Example",
+    }).json()
+    session = client.post("/api/v1/voice/sessions", headers=headers, json={
+        "patient_id": patient["id"], "purpose": "check_in",
+    })
+    assert session.status_code == 201
+    assert session.json()["status"] == "provider_unavailable"
+    invoice = client.post("/api/v1/billing/entries", headers=headers, json={
+        "description": "Synthetic monthly usage", "amount_cents": 1299, "period": "2026-12",
+    })
+    assert invoice.status_code == 201
+    assert invoice.json()["simulated"] is True
+    mapping = client.post("/api/v1/ehr/mappings", headers=headers, json={
+        "resource_type": "Patient", "local_id": patient["id"], "external_id": "FHIR-DEMO-1",
+    })
+    assert mapping.status_code == 201
+    assert mapping.json()["status"] == "simulated"
+    linked = client.post("/api/v1/portal/access", headers=headers, json={
+        "patient_id": patient["id"], "user_email": "workflow@example.com",
+    })
+    assert linked.status_code == 201
+    portal = client.get("/api/v1/portal/me", headers=headers)
+    assert portal.status_code == 200
+    assert portal.json()["patient"]["id"] == patient["id"]
+
+
+def test_portal_cannot_link_a_user_from_another_tenant():
+    headers = register_and_token("portalowner@example.com")
+    register_and_token("foreignuser@example.com")
+    patient = client.post("/api/v1/patients", headers=headers, json={
+        "external_id": "SYN-FOREIGN", "first_name": "Alex", "last_name": "Sample",
+    }).json()
+    response = client.post("/api/v1/portal/access", headers=headers, json={
+        "patient_id": patient["id"], "user_email": "foreignuser@example.com",
+    })
+    assert response.status_code == 404

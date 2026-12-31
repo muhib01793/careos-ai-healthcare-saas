@@ -5,9 +5,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_membership, require_roles
+from app.api.dependencies import get_current_user, get_membership, require_roles
 from app.db.session import get_db
-from app.models import IntegrationConnection, Membership, Observation, Patient
+from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceSession
 
 router = APIRouter(tags=["platform"])
 
@@ -17,6 +17,13 @@ class PatientCreate(BaseModel):
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field(min_length=1, max_length=100)
     birth_year: int | None = Field(default=None, ge=1900, le=2100)
+
+
+class PatientUpdate(BaseModel):
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
+    birth_year: int | None = Field(default=None, ge=1900, le=2100)
+    status: str | None = Field(default=None, pattern="^(active|inactive|archived)$")
 
 
 class ObservationCreate(BaseModel):
@@ -31,10 +38,60 @@ class IntegrationCreate(BaseModel):
     provider: str = Field(min_length=1, max_length=80)
 
 
+class ThresholdCreate(BaseModel):
+    kind: str = Field(min_length=1, max_length=40)
+    operator: str = Field(pattern="^(gt|lt|ge|le)$")
+    threshold: float
+    unit: str = Field(min_length=1, max_length=20)
+
+
+class DeviceCreate(BaseModel):
+    patient_id: UUID
+    device_key: str = Field(min_length=1, max_length=100)
+    device_type: str = Field(min_length=1, max_length=40)
+
+
+class VoiceSessionCreate(BaseModel):
+    patient_id: UUID | None = None
+    purpose: str = Field(pattern="^(check_in|medication_reminder|appointment_reminder|follow_up)$")
+
+
+class KnowledgeDocumentCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    source_label: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=30, max_length=50000)
+
+
+class AssistantQuery(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+class PortalLinkCreate(BaseModel):
+    patient_id: UUID
+    user_email: str = Field(min_length=3, max_length=320)
+
+
+class BillingEntryCreate(BaseModel):
+    description: str = Field(min_length=1, max_length=200)
+    amount_cents: int = Field(ge=0, le=100000000)
+    period: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+class EHRMappingCreate(BaseModel):
+    resource_type: str = Field(pattern="^(Patient|Observation)$")
+    local_id: str = Field(min_length=1, max_length=100)
+    external_id: str | None = Field(default=None, max_length=120)
+
+
 def patient_json(row: Patient) -> dict:
     return {"id": str(row.id), "external_id": row.external_id, "first_name": row.first_name,
             "last_name": row.last_name, "birth_year": row.birth_year, "status": row.status,
             "is_synthetic": row.is_synthetic, "created_at": row.created_at}
+
+
+def record_audit(db: Session, membership: Membership, action: str, resource_type: str, resource_id: UUID | str, details: str = "") -> None:
+    db.add(AuditEvent(organization_id=membership.organization_id, actor_user_id=membership.user_id,
+                      action=action, resource_type=resource_type, resource_id=str(resource_id), details=details[:300]))
 
 
 @router.get("/workspace")
@@ -60,9 +117,35 @@ def create_patient(payload: PatientCreate, membership: Membership = Depends(requ
         raise HTTPException(status_code=409, detail="Patient external ID already exists in this organization")
     row = Patient(organization_id=membership.organization_id, **payload.model_dump(), is_synthetic=True)
     db.add(row)
+    db.flush()
+    record_audit(db, membership, "patient.created", "patient", row.id, "Synthetic patient record created")
     db.commit()
     db.refresh(row)
     return patient_json(row)
+
+
+@router.get("/patients/{patient_id}")
+def get_patient(patient_id: UUID, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(Patient.id == patient_id, Patient.organization_id == membership.organization_id))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    return patient_json(patient)
+
+
+@router.patch("/patients/{patient_id}")
+def update_patient(patient_id: UUID, payload: PatientUpdate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(Patient.id == patient_id, Patient.organization_id == membership.organization_id))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    values = payload.model_dump(exclude_unset=True)
+    if not values:
+        raise HTTPException(status_code=422, detail="Provide at least one patient field to update")
+    for field, value in values.items():
+        setattr(patient, field, value)
+    record_audit(db, membership, "patient.updated", "patient", patient.id, "Synthetic patient record updated")
+    db.commit()
+    db.refresh(patient)
+    return patient_json(patient)
 
 
 @router.get("/rpm/observations")
@@ -84,6 +167,14 @@ def add_observation(payload: ObservationCreate, membership: Membership = Depends
     db.add(row)
     db.commit()
     db.refresh(row)
+    thresholds = db.scalars(select(RPMThreshold).where(RPMThreshold.organization_id == membership.organization_id, RPMThreshold.kind == row.kind, RPMThreshold.unit == row.unit, RPMThreshold.is_active.is_(True))).all()
+    for rule in thresholds:
+        matched = {"gt": row.value > rule.threshold, "lt": row.value < rule.threshold, "ge": row.value >= rule.threshold, "le": row.value <= rule.threshold}[rule.operator]
+        if matched:
+            db.add(RPMAlert(organization_id=membership.organization_id, patient_id=row.patient_id, observation_id=row.id,
+                            title=f"{row.kind} {rule.operator} {rule.threshold:g} {row.unit}"))
+    record_audit(db, membership, "rpm.observation.created", "observation", row.id, "Synthetic observation recorded")
+    db.commit()
     return {"id": str(row.id), "patient_id": str(row.patient_id), "kind": row.kind, "value": row.value, "unit": row.unit, "source": row.source, "recorded_at": row.recorded_at}
 
 
@@ -91,8 +182,85 @@ def add_observation(payload: ObservationCreate, membership: Membership = Depends
 def analytics_summary(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     total = db.scalar(select(func.count(Patient.id)).where(Patient.organization_id == membership.organization_id)) or 0
     obs = db.scalar(select(func.count(Observation.id)).where(Observation.organization_id == membership.organization_id)) or 0
+    alerts = db.scalar(select(func.count(RPMAlert.id)).where(RPMAlert.organization_id == membership.organization_id, RPMAlert.status == "open")) or 0
     return {"simulated": True, "clinical_decision_support": False, "patients": total, "observations": obs,
-            "alerts": 0, "message": "Operational counts only; no predictive or clinical model is configured."}
+            "alerts": alerts, "message": "Operational counts only; no predictive or clinical model is configured."}
+
+
+@router.get("/analytics/monitoring-priorities")
+def monitoring_priorities(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.execute(select(Patient.id, Patient.external_id, Patient.first_name, Patient.last_name, func.count(RPMAlert.id))
+        .join(RPMAlert, RPMAlert.patient_id == Patient.id)
+        .where(Patient.organization_id == membership.organization_id, RPMAlert.organization_id == membership.organization_id, RPMAlert.status == "open")
+        .group_by(Patient.id, Patient.external_id, Patient.first_name, Patient.last_name)
+        .order_by(func.count(RPMAlert.id).desc())).all()
+    return {"simulated": True, "clinical_decision_support": False, "method": "open_threshold_alert_count",
+            "review_items": [{"patient_id": str(patient_id), "external_id": external_id, "patient_name": f"{first_name} {last_name}",
+                              "open_alerts": int(alert_count), "label": "review_open_alerts"}
+                             for patient_id, external_id, first_name, last_name, alert_count in rows],
+            "message": "This is a rule-based work queue, not an AI/ML risk prediction or diagnosis. Clinician review is required."}
+
+
+@router.get("/rpm/devices")
+def list_devices(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Device).where(Device.organization_id == membership.organization_id).order_by(Device.created_at.desc())).all()
+    return [{"id": str(r.id), "patient_id": str(r.patient_id), "device_key": r.device_key, "device_type": r.device_type, "status": r.status, "simulated": r.is_simulated} for r in rows]
+
+
+@router.post("/rpm/devices", status_code=status.HTTP_201_CREATED)
+def enroll_device(payload: DeviceCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    device = Device(organization_id=membership.organization_id, **payload.model_dump(), is_simulated=True)
+    db.add(device)
+    db.flush()
+    record_audit(db, membership, "rpm.device.enrolled", "device", device.id, "Simulated device enrolled")
+    try:
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        if db.scalar(select(Device).where(Device.organization_id == membership.organization_id, Device.device_key == payload.device_key)):
+            raise HTTPException(status_code=409, detail="Device key already exists in this organization") from error
+        raise
+    db.refresh(device)
+    return {"id": str(device.id), "patient_id": str(device.patient_id), "device_key": device.device_key, "device_type": device.device_type, "status": device.status, "simulated": True}
+
+
+@router.get("/rpm/thresholds")
+def list_thresholds(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(RPMThreshold).where(RPMThreshold.organization_id == membership.organization_id)).all()
+    return [{"id": str(r.id), "kind": r.kind, "operator": r.operator, "threshold": r.threshold, "unit": r.unit, "is_active": r.is_active} for r in rows]
+
+
+@router.post("/rpm/thresholds", status_code=status.HTTP_201_CREATED)
+def create_threshold(payload: ThresholdCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    if db.scalar(select(RPMThreshold).where(RPMThreshold.organization_id == membership.organization_id, RPMThreshold.kind == payload.kind)):
+        raise HTTPException(status_code=409, detail="A threshold for this observation kind already exists")
+    rule = RPMThreshold(organization_id=membership.organization_id, **payload.model_dump())
+    db.add(rule)
+    db.flush()
+    record_audit(db, membership, "rpm.threshold.created", "rpm_threshold", rule.id, "Monitoring threshold configured")
+    db.commit()
+    db.refresh(rule)
+    return {"id": str(rule.id), "kind": rule.kind, "operator": rule.operator, "threshold": rule.threshold, "unit": rule.unit, "is_active": rule.is_active}
+
+
+@router.get("/rpm/alerts")
+def list_alerts(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(RPMAlert).where(RPMAlert.organization_id == membership.organization_id).order_by(RPMAlert.triggered_at.desc()).limit(200)).all()
+    return [{"id": str(r.id), "patient_id": str(r.patient_id), "observation_id": str(r.observation_id), "title": r.title, "status": r.status, "triggered_at": r.triggered_at} for r in rows]
+
+
+@router.post("/rpm/alerts/{alert_id}/acknowledge")
+def acknowledge_alert(alert_id: UUID, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    alert = db.scalar(select(RPMAlert).where(RPMAlert.id == alert_id, RPMAlert.organization_id == membership.organization_id))
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    alert.status = "acknowledged"
+    record_audit(db, membership, "rpm.alert.acknowledged", "rpm_alert", alert.id, "Alert acknowledged")
+    db.commit()
+    return {"id": str(alert.id), "status": alert.status}
 
 
 @router.get("/integrations")
@@ -114,24 +282,147 @@ def configure_integration(payload: IntegrationCreate, membership: Membership = D
 
 @router.get("/voice/status")
 def voice_status(membership: Membership = Depends(get_membership)):
-    return {"available": False, "simulated": True, "message": "Voice agent provider is not connected."}
+    return {"available": False, "workflow_requests_enabled": True, "simulated": True,
+            "message": "Workflow sessions can be queued locally; no call or speech provider is connected."}
+
+
+@router.get("/voice/sessions")
+def list_voice_sessions(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(VoiceSession).where(VoiceSession.organization_id == membership.organization_id).order_by(VoiceSession.created_at.desc()).limit(100)).all()
+    return [{"id": str(r.id), "patient_id": str(r.patient_id) if r.patient_id else None, "purpose": r.purpose, "status": r.status, "simulated": r.is_simulated, "created_at": r.created_at} for r in rows]
+
+
+@router.post("/voice/sessions", status_code=status.HTTP_201_CREATED)
+def queue_voice_session(payload: VoiceSessionCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    if payload.patient_id and db.scalar(select(Patient.id).where(Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id)) is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    session = VoiceSession(organization_id=membership.organization_id, **payload.model_dump(), is_simulated=True, status="provider_unavailable")
+    db.add(session)
+    db.flush()
+    record_audit(db, membership, "voice.workflow.queued", "voice_session", session.id, "Simulated workflow request saved; no call placed")
+    db.commit()
+    db.refresh(session)
+    return {"id": str(session.id), "patient_id": str(session.patient_id) if session.patient_id else None, "purpose": session.purpose,
+            "status": session.status, "simulated": True, "message": "Saved as a workflow request. No phone call was placed."}
+
+
+@router.get("/knowledge/documents")
+def list_knowledge_documents(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(KnowledgeDocument).where(KnowledgeDocument.organization_id == membership.organization_id).order_by(KnowledgeDocument.created_at.desc())).all()
+    return [{"id": str(r.id), "title": r.title, "source_label": r.source_label, "created_at": r.created_at} for r in rows]
+
+
+@router.post("/knowledge/documents", status_code=status.HTTP_201_CREATED)
+def add_knowledge_document(payload: KnowledgeDocumentCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    document = KnowledgeDocument(organization_id=membership.organization_id, **payload.model_dump())
+    db.add(document)
+    db.flush()
+    record_audit(db, membership, "knowledge.document.added", "knowledge_document", document.id, "Organization source added for local retrieval")
+    db.commit()
+    db.refresh(document)
+    return {"id": str(document.id), "title": document.title, "source_label": document.source_label, "simulated": True,
+            "message": "Stored for organization-scoped keyword retrieval; no external embedding service is connected."}
 
 
 @router.post("/assistant/query")
-def assistant_query(payload: dict, membership: Membership = Depends(get_membership)):
-    question = str(payload.get("question", "")).strip()
-    if not question or len(question) > 2000:
-        raise HTTPException(status_code=422, detail="Provide a question of up to 2000 characters")
-    return {"answer": "The clinical knowledge service is not configured. No clinical answer was generated.",
-            "citations": [], "simulated": True, "clinical_guidance": False}
+def assistant_query(payload: AssistantQuery, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Provide a non-empty question")
+    terms = {word.lower().strip(".,:;!?()[]{}\"'") for word in question.split() if len(word) > 2}
+    documents = db.scalars(select(KnowledgeDocument).where(KnowledgeDocument.organization_id == membership.organization_id)).all()
+    scored = []
+    for document in documents:
+        doc_terms = {word.lower().strip(".,:;!?()[]{}\"'") for word in document.content.split() if len(word) > 2}
+        overlap = terms & doc_terms
+        if overlap:
+            scored.append((len(overlap) / max(1, len(terms)), document, overlap))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    citations = [{"document_id": str(doc.id), "title": doc.title, "source": doc.source_label,
+                  "matched_terms": sorted(overlap), "excerpt": doc.content[:600]} for score, doc, overlap in scored[:3] if score > 0]
+    return {"answer": "Retrieved source excerpts for clinician review. This system does not generate or validate clinical recommendations." if citations else "No matching organization-approved source was found. No clinical answer was generated.",
+            "citations": citations, "simulated": True, "retrieval": "local_keyword_overlap", "clinical_guidance": False,
+            "review_required": True}
 
 
 @router.get("/billing/summary")
-def billing_summary(membership: Membership = Depends(get_membership)):
-    return {"simulated": True, "currency": "USD", "plan": "development", "balance_due": 0,
-            "message": "Billing provider is not connected; no charges are processed."}
+def billing_summary(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(BillingEntry).where(BillingEntry.organization_id == membership.organization_id).order_by(BillingEntry.created_at.desc())).all()
+    return {"simulated": True, "currency": "USD", "plan": "development", "balance_due_cents": sum(row.amount_cents for row in rows),
+            "entries": [{"id": str(row.id), "description": row.description, "amount_cents": row.amount_cents, "period": row.period, "status": row.status} for row in rows],
+            "message": "Ledger entries are simulated; no charges are processed."}
+
+
+@router.post("/billing/entries", status_code=status.HTTP_201_CREATED)
+def create_billing_entry(payload: BillingEntryCreate, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    entry = BillingEntry(organization_id=membership.organization_id, **payload.model_dump(), status="simulated", is_simulated=True)
+    db.add(entry)
+    db.flush()
+    record_audit(db, membership, "billing.entry.created", "billing_entry", entry.id, "Simulated ledger entry created; no charge processed")
+    db.commit()
+    db.refresh(entry)
+    return {"id": str(entry.id), "description": entry.description, "amount_cents": entry.amount_cents, "period": entry.period,
+            "status": entry.status, "simulated": True, "message": "Ledger-only entry; no payment was charged."}
+
+
+@router.post("/portal/access", status_code=status.HTTP_201_CREATED)
+def create_portal_link(payload: PortalLinkCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id))
+    user = db.scalar(select(User).where(User.email == payload.user_email.strip().lower(), User.is_active.is_(True)))
+    if patient is None or user is None:
+        raise HTTPException(status_code=404, detail="Patient or active user not found")
+    if db.scalar(select(Membership.id).where(Membership.organization_id == membership.organization_id, Membership.user_id == user.id)) is None:
+        raise HTTPException(status_code=404, detail="User is not a member of this organization")
+    if db.scalar(select(PortalAccess).where((PortalAccess.patient_id == patient.id) | (PortalAccess.user_id == user.id))):
+        raise HTTPException(status_code=409, detail="Patient or user already has portal access")
+    link = PortalAccess(organization_id=membership.organization_id, patient_id=patient.id, user_id=user.id)
+    db.add(link)
+    db.flush()
+    record_audit(db, membership, "portal.access.granted", "portal_access", link.id, "Portal access linked to patient")
+    db.commit()
+    return {"patient_id": str(patient.id), "user_id": str(user.id), "active": True}
 
 
 @router.get("/portal/me")
-def patient_portal_status(membership: Membership = Depends(get_membership)):
-    return {"available": False, "message": "Patient identity and portal access have not been configured."}
+def patient_portal_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    link = db.scalar(select(PortalAccess).where(PortalAccess.user_id == user.id, PortalAccess.is_active.is_(True)))
+    if link is None:
+        raise HTTPException(status_code=403, detail="Patient portal access is not linked to this account")
+    patient = db.scalar(select(Patient).where(Patient.id == link.patient_id, Patient.organization_id == link.organization_id))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Linked patient is no longer available")
+    observations = db.scalars(select(Observation).where(Observation.patient_id == patient.id, Observation.organization_id == link.organization_id).order_by(Observation.recorded_at.desc()).limit(25)).all()
+    db.add(AuditEvent(organization_id=link.organization_id, actor_user_id=user.id, action="portal.patient_record.viewed",
+                      resource_type="patient", resource_id=str(patient.id), details="Linked synthetic portal record viewed"))
+    db.commit()
+    return {"patient": patient_json(patient), "observations": [{"kind": row.kind, "value": row.value, "unit": row.unit,
+            "recorded_at": row.recorded_at, "simulated": row.source == "simulated"} for row in observations],
+            "synthetic_data": patient.is_synthetic, "clinical_guidance": False}
+
+
+@router.get("/ehr/mappings")
+def list_ehr_mappings(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    rows = db.scalars(select(EHRMapping).where(EHRMapping.organization_id == membership.organization_id)).all()
+    return [{"id": str(r.id), "resource_type": r.resource_type, "local_id": r.local_id, "external_id": r.external_id,
+             "status": r.status, "simulated": r.is_simulated} for r in rows]
+
+
+@router.post("/ehr/mappings", status_code=status.HTTP_201_CREATED)
+def add_ehr_mapping(payload: EHRMappingCreate, membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    mapping = EHRMapping(organization_id=membership.organization_id, **payload.model_dump(), status="simulated", is_simulated=True)
+    db.add(mapping)
+    db.flush()
+    record_audit(db, membership, "ehr.mapping.created", "ehr_mapping", mapping.id, "Simulated external resource mapping created")
+    db.commit()
+    db.refresh(mapping)
+    return {"id": str(mapping.id), "resource_type": mapping.resource_type, "local_id": mapping.local_id,
+            "external_id": mapping.external_id, "status": mapping.status, "simulated": True,
+            "message": "Mapping record only; no EHR synchronization occurred."}
+
+
+@router.get("/audit/events")
+def list_audit_events(membership: Membership = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    rows = db.scalars(select(AuditEvent).where(AuditEvent.organization_id == membership.organization_id).order_by(AuditEvent.created_at.desc()).limit(500)).all()
+    return [{"id": str(row.id), "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+             "action": row.action, "resource_type": row.resource_type, "resource_id": row.resource_id,
+             "details": row.details, "created_at": row.created_at} for row in rows]

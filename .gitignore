@@ -1,7 +1,9 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv*/
 venv/
+.tools/
 node_modules/
 dist/
 .env
