@@ -35,7 +35,7 @@ Current verified `origin/main` before this EHR preview increment: `8bc931c7a5648
 | 7. Clinical assistant and RAG | Bounded tenant-scoped text sources, BM25 ranking with citations, source update/delete, and an extractive summary draft with pending clinician review. | File-processing lifecycle, retrieval evaluation, LLM provider abstraction, generated grounded note drafts, and provider prompt/data safety tests. No generated clinical answers today. | 35% |
 | 8. Care management and patient portal | Existing-account active link scopes patient reads; care-plan/task APIs, linked-patient care reads, and basic synthetic staff UI are implemented and tested. | Live PostgreSQL migration verification, portal-specific session/onboarding, appointments/messages, caregiver access, consent, and end-to-end flows. | 30% |
 | 9. Billing and EHR | Audited simulated invoice draft/issue/void lifecycle with role-gated UI; bounded tenant-scoped FHIR-shaped Patient/Observation export and admin-only import-validation previews. No payment or EHR sync occurs. | Immutable accounting ledger, payment sandbox, real FHIR transport, terminology mapping/reconciliation, import/export jobs, idempotency, sync status/error recovery. | 30% |
-| 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
+| 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs, and a GitHub Actions workflow for dependency checks, backend tests, offline PostgreSQL migration SQL, and frontend build. Hosted workflow result is pending. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, integration/browser tests, backup/restore drills, load checks and release docs. | 25% |
 
 Overall estimate: **38%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
 
@@ -106,5 +106,5 @@ Each increment must be tested against synthetic data and explicitly identify unc
 - [ ] Add structured, privacy-safe logs, health/metrics, and operational alerting without logging secrets or clinical payloads.
 - [ ] Add container/deployment configuration with explicit secret and origin requirements.
 - [ ] Document backup/restore, migration, retention, and incident procedures; verify a restore in a disposable environment.
-- [ ] Add CI for backend tests, frontend type/build checks, migration checks, and dependency review.
+- [x] Add CI for backend tests, frontend type/build checks, PostgreSQL offline migration SQL generation, and dependency consistency checks. Hosted run result remains pending.
 - [ ] Complete independent privacy/security and clinical validation before any real-patient use; do not claim HIPAA compliance without evidence.
