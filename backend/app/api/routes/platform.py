@@ -1,5 +1,7 @@
 from uuid import UUID
 from datetime import datetime, timedelta, timezone
+import math
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -75,6 +77,12 @@ class KnowledgeDocumentCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     source_label: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=30, max_length=50000)
+
+
+class KnowledgeDocumentUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    source_label: str | None = Field(default=None, min_length=1, max_length=200)
+    content: str | None = Field(default=None, min_length=30, max_length=50000)
 
 
 class AssistantQuery(BaseModel):
@@ -419,25 +427,95 @@ def add_knowledge_document(payload: KnowledgeDocumentCreate, membership: Members
             "message": "Stored for organization-scoped keyword retrieval; no external embedding service is connected."}
 
 
+@router.patch("/knowledge/documents/{document_id}")
+def update_knowledge_document(document_id: UUID, payload: KnowledgeDocumentUpdate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    document = db.scalar(select(KnowledgeDocument).where(
+        KnowledgeDocument.id == document_id, KnowledgeDocument.organization_id == membership.organization_id
+    ))
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+    values = payload.model_dump(exclude_unset=True)
+    if not values:
+        raise HTTPException(status_code=422, detail="Provide at least one document field to update")
+    for field, value in values.items():
+        setattr(document, field, value)
+    record_audit(db, membership, "knowledge.document.updated", "knowledge_document", document.id, "Organization source updated")
+    db.commit()
+    return {"id": str(document.id), "title": document.title, "source_label": document.source_label, "simulated": True}
+
+
+@router.delete("/knowledge/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_knowledge_document(document_id: UUID, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    document = db.scalar(select(KnowledgeDocument).where(
+        KnowledgeDocument.id == document_id, KnowledgeDocument.organization_id == membership.organization_id
+    ))
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+    record_audit(db, membership, "knowledge.document.deleted", "knowledge_document", document.id, "Organization source removed")
+    db.delete(document)
+    db.commit()
+
+
+def _source_citations(question: str, organization_id: UUID, db: Session) -> list[dict[str, object]]:
+    tokenize = lambda value: re.findall(r"[a-z0-9]{3,}", value.lower())
+    query_terms = set(tokenize(question))
+    if not query_terms:
+        return []
+    documents = db.scalars(
+        select(KnowledgeDocument).where(KnowledgeDocument.organization_id == organization_id)
+        .order_by(KnowledgeDocument.created_at.desc()).limit(200)
+    ).all()
+    tokenized_documents = [(document, tokenize(f"{document.title} {document.content}")) for document in documents]
+    if not tokenized_documents:
+        return []
+    document_frequency = {
+        term: sum(term in set(tokens) for _, tokens in tokenized_documents)
+        for term in query_terms
+    }
+    average_length = max(1.0, sum(len(tokens) for _, tokens in tokenized_documents) / len(tokenized_documents))
+    scored = []
+    for document, tokens in tokenized_documents:
+        frequencies = {term: tokens.count(term) for term in query_terms}
+        score = 0.0
+        for term, frequency in frequencies.items():
+            if frequency:
+                inverse_frequency = math.log(1.0 + (len(documents) - document_frequency[term] + 0.5) / (document_frequency[term] + 0.5))
+                denominator = frequency + 1.2 * (1 - 0.75 + 0.75 * len(tokens) / average_length)
+                score += inverse_frequency * frequency * 2.2 / denominator
+        if score > 0:
+            scored.append((score, document, sorted(term for term, frequency in frequencies.items() if frequency)))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [{
+        "document_id": str(document.id), "title": document.title, "source": document.source_label,
+        "matched_terms": terms, "score": round(score, 5), "excerpt": document.content[:600],
+    } for score, document, terms in scored[:3]]
+
+
 @router.post("/assistant/query")
 def assistant_query(payload: AssistantQuery, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Provide a non-empty question")
-    terms = {word.lower().strip(".,:;!?()[]{}\"'") for word in question.split() if len(word) > 2}
-    documents = db.scalars(select(KnowledgeDocument).where(KnowledgeDocument.organization_id == membership.organization_id)).all()
-    scored = []
-    for document in documents:
-        doc_terms = {word.lower().strip(".,:;!?()[]{}\"'") for word in document.content.split() if len(word) > 2}
-        overlap = terms & doc_terms
-        if overlap:
-            scored.append((len(overlap) / max(1, len(terms)), document, overlap))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    citations = [{"document_id": str(doc.id), "title": doc.title, "source": doc.source_label,
-                  "matched_terms": sorted(overlap), "excerpt": doc.content[:600]} for score, doc, overlap in scored[:3] if score > 0]
+    citations = _source_citations(question, membership.organization_id, db)
     return {"answer": "Retrieved source excerpts for clinician review. This system does not generate or validate clinical recommendations." if citations else "No matching organization-approved source was found. No clinical answer was generated.",
-            "citations": citations, "simulated": True, "retrieval": "local_keyword_overlap", "clinical_guidance": False,
+            "citations": citations, "simulated": True, "retrieval": "tenant_scoped_bm25_extracts", "clinical_guidance": False,
             "review_required": True}
+
+
+@router.post("/assistant/note-draft")
+def assistant_note_draft(payload: AssistantQuery, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    citations = _source_citations(payload.question.strip(), membership.organization_id, db)
+    draft = "\n".join(f"Source: {item['title']} ({item['source']})\n{item['excerpt']}" for item in citations)
+    return {
+        "draft": draft,
+        "status": "draft_pending_clinician_review",
+        "citations": citations,
+        "retrieval": "tenant_scoped_bm25_extractive_only",
+        "simulated": True,
+        "clinical_guidance": False,
+        "review_required": True,
+        "message": "This is an extractive source summary, not generated clinical content. A clinician must verify the source material before use.",
+    }
 
 
 @router.get("/billing/summary")

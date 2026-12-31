@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
 from app.db.session import get_db
-from app.models import Membership
+from app.models import Membership, User
 from app.main import app
 
 engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -256,6 +256,13 @@ def test_workload_forecast_rejects_invalid_staffing_input():
 def test_knowledge_retrieval_cites_only_current_tenant_documents():
     one = register_and_token("knowledge1@example.com")
     two = register_and_token("knowledge2@example.com")
+    viewer = register_and_token("knowledgeviewer@example.com")
+    viewer_db = TestSession()
+    viewer_membership = viewer_db.scalar(select(Membership).join(User).where(User.email == "knowledgeviewer@example.com"))
+    assert viewer_membership is not None
+    viewer_membership.role = "viewer"
+    viewer_db.commit()
+    viewer_db.close()
     added = client.post("/api/v1/knowledge/documents", headers=one, json={
         "title": "Synthetic onboarding guide", "source_label": "Development handbook",
         "content": "Synthetic patient enrollment review is performed by the care team.",
@@ -263,10 +270,37 @@ def test_knowledge_retrieval_cites_only_current_tenant_documents():
     assert added.status_code == 201
     result = client.post("/api/v1/assistant/query", headers=one, json={"question": "How is synthetic patient enrollment reviewed?"}).json()
     assert len(result["citations"]) == 1
+    assert result["retrieval"] == "tenant_scoped_bm25_extracts"
+    assert result["citations"][0]["score"] > 0
     assert result["review_required"] is True
     other = client.post("/api/v1/assistant/query", headers=two, json={"question": "How is synthetic patient enrollment reviewed?"}).json()
     assert other["citations"] == []
     assert other["clinical_guidance"] is False
+
+    draft = client.post("/api/v1/assistant/note-draft", headers=one, json={
+        "question": "How is synthetic patient enrollment reviewed?",
+    }).json()
+    assert draft["status"] == "draft_pending_clinician_review"
+    assert draft["review_required"] is True
+    assert draft["clinical_guidance"] is False
+    assert "Synthetic patient enrollment review" in draft["draft"]
+    assert client.post("/api/v1/assistant/note-draft", headers=viewer, json={
+        "question": "How is synthetic patient enrollment reviewed?",
+    }).status_code == 403
+    other_draft = client.post("/api/v1/assistant/note-draft", headers=two, json={
+        "question": "How is synthetic patient enrollment reviewed?",
+    }).json()
+    assert other_draft["citations"] == []
+    assert other_draft["draft"] == ""
+
+    document_id = added.json()["id"]
+    assert client.patch(f"/api/v1/knowledge/documents/{document_id}", headers=two, json={"title": "Cross-tenant"}).status_code == 404
+    assert client.delete(f"/api/v1/knowledge/documents/{document_id}", headers=two).status_code == 404
+    updated = client.patch(f"/api/v1/knowledge/documents/{document_id}", headers=one, json={"title": "Updated synthetic guide"})
+    assert updated.status_code == 200
+    assert updated.json()["title"] == "Updated synthetic guide"
+    assert client.delete(f"/api/v1/knowledge/documents/{document_id}", headers=one).status_code == 204
+    assert client.get("/api/v1/knowledge/documents", headers=one).json() == []
 
 
 def test_voice_billing_ehr_and_patient_portal_workflows_are_explicitly_simulated():

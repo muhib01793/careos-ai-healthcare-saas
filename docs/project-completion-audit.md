@@ -25,12 +25,12 @@ Current verified `origin/main` before this analytics increment: `76f69115d0a05c7
 | 4. RPM | Simulated device enrollment, observations, thresholds, alerts and acknowledgement APIs; measurements and threshold values reject NaN/infinity and validation errors omit input values. | Useful patient/vitals dashboard, trend history, supported observation catalog and clinical range/unit validation, notification/escalation workflow, device lifecycle and provider adapter. | 36% |
 | 5. AI/ML analytics | Deterministic logistic regression trained on generated operations-only data, held-out accuracy/precision/recall/Brier metrics, tenant-aggregate forecast APIs, and a dashboard forecast control. Output is synthetic and explicitly non-clinical. | Training/retraining API and persisted model/version lifecycle, broader evaluation, prediction history, richer UX, and clinical-review boundary work. No clinical prediction is implemented or validated. | 20% |
 | 6. AI voice agents | Persisted simulated workflow request/session records. | Provider protocol and sandbox adapter, outcomes/transcript model, retry/error handling, patient consent, human escalation and real-provider integration tests. No calls are made today. | 15% |
-| 7. Clinical assistant and RAG | Tenant-scoped text sources and keyword-overlap retrieval with citations/review flag. | Document lifecycle/processing, retrieval evaluation and stronger ranking, LLM provider abstraction, grounded answer/note drafts, clinician approval, prompt/data safety tests. No generated clinical answers today. | 25% |
+| 7. Clinical assistant and RAG | Bounded tenant-scoped text sources, BM25 ranking with citations, source update/delete, and an extractive summary draft with pending clinician review. | File-processing lifecycle, retrieval evaluation, LLM provider abstraction, generated grounded note drafts, and provider prompt/data safety tests. No generated clinical answers today. | 35% |
 | 8. Care management and patient portal | Existing-account link to one patient and scoped read endpoint. | Patient identity/onboarding, portal-specific session and permissions, care plans/tasks/appointments/messages, secure document access and end-to-end portal flows. | 15% |
 | 9. Billing and EHR | Simulated ledger entries and local EHR mapping records. | Invoice lifecycle and UI, payment gateway sandbox/real adapter, import/export jobs, FHIR adapter contract, mapping validation/reconciliation, sync status/error recovery. No external charges or sync today. | 25% |
 | 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
 
-Overall estimate: **33%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
+Overall estimate: **34%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
 
 ## Implementation order
 
@@ -62,11 +62,11 @@ Each increment must be tested against synthetic data and explicitly identify unc
 
 ### Priority 2 — Clinical assistant and RAG
 
-- [ ] Add bounded document ingestion, update/delete lifecycle, and validation for content size/type.
-- [ ] Improve retrieval ranking and test citation coverage, tenant isolation, and prompt/document injection boundaries.
+- [x] Verify bounded text document ingestion; add tenant-scoped update/delete lifecycle and keep title/source/content length validation.
+- [x] Improve retrieval ranking to BM25 and test citations and tenant isolation. No LLM consumes document text, so provider prompt-injection handling remains gated on provider work.
 - [ ] Add a provider interface with a clearly labeled local/simulated path when no LLM credentials exist.
-- [ ] Add grounded summary and note-draft APIs that return source citations and an explicit clinician-approval state.
-- [ ] Add tests that prevent uncited clinical assertions and verify cross-tenant documents never appear.
+- [x] Add extractive source-summary drafts with citations and an explicit pending-clinician-review state.
+- [x] Test empty-source behavior and cross-tenant retrieval/document lifecycle; a generated clinical note remains unimplemented.
 
 ### Priority 3 — Voice agents
 
