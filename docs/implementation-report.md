@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31 (PostgreSQL diagnosis)
+Updated: 2026-12-31 (PostgreSQL migrations verified)
 
 ## Initial audit
 
@@ -10,7 +10,7 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 
 | Phase | Implemented | Verification and remaining work |
 | --- | --- | --- |
-| 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime and fresh `.venv`. | Frontend build and backend tests pass. PostgreSQL migration SQL generates offline. Local port 5432 is reachable but rejects the configured `careos` password, so live migrations and database CRUD are not verified. |
+| 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime and fresh `.venv`. | Frontend build and backend tests pass. PostgreSQL 18.6 connection verified; migrations through `0005_membership_unique` applied and catalog-checked. |
 | 2. Authentication, multi-tenancy and RBAC | Registration creates an organization/admin membership; legacy accounts are backfilled. Explicit organization selection uses a validated membership header. Existing-account membership management, role changes/removal and admin/clinician write guards are implemented. | Tenant selection, viewer denial, member changes and last-admin safeguard tests pass. Email invitations, MFA and session revocation remain absent. |
 | 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. | API and isolation tests pass. Archive, consent and full patient timeline remain. Metadata audit events are recorded for core actions. |
 | 4. Remote patient monitoring | Simulated device records, observations, configurable per-kind thresholds, alert creation, acknowledgement and an open-alert work queue. | SQLite workflow tests pass. No real device adapter, telemetry ingestion, unit catalog, notification or escalation. |
@@ -28,10 +28,14 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 - `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 13 passed.
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
-- No project `.env` file or `DATABASE_URL`/`PG*` process environment override exists. Effective application target metadata is driver `postgresql+psycopg`, host `localhost`, port `5432`, database `careos`, user `careos`; its password comes from the repository development default and is intentionally not recorded here.
-- PostgreSQL 18 rejects the configured login with `FATAL: password authentication failed for user "careos"`. The app targets a standalone Windows service, not the Compose database configuration. The server-side role password and whether this database is dedicated to CareOS cannot be determined without valid credentials. No database credentials or persisted data were changed; this verification did not apply migrations.
+- The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
+- Pre-migration read-only inspection confirmed PostgreSQL 18.6, database/user `careos`, no application tables, and no `alembic_version` table.
+- `.venv/Scripts/alembic.exe upgrade head` completed migrations `0001_users` through `0005_membership_unique` on the dedicated empty CareOS database.
+- Post-migration read-only inspection confirmed revision `0005_membership_unique`, all 16 expected tables, all 16 primary keys, all 9 expected unique constraints, all 21 named migration indexes, and all 22 foreign keys. No unexpected user-schema tables were found.
+- The application SQLAlchemy engine successfully queried `current_database()`, `current_user`, and PostgreSQL version after migration.
+- Backend tests after migration: 13 passed (SQLite-isolated tests).
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
-- GitHub `main` was last verified at `973d492533b8221564abe583c29205f6ca7cb0be` in `https://github.com/muhib01793/careos-ai-healthcare-saas.git`.
+- GitHub `main` was last verified at `14704d61d3396e5e601be80a7985e450b1c524cb` in `https://github.com/muhib01793/careos-ai-healthcare-saas.git` before this report update.
 
 ## Service boundaries
 
