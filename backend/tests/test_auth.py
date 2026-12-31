@@ -219,6 +219,40 @@ def test_rpm_rejects_non_finite_measurements_and_thresholds(value):
     assert all("input" not in error for error in threshold.json()["detail"])
 
 
+def test_workload_forecast_uses_current_tenant_aggregates():
+    one = register_and_token("forecast-one@example.com")
+    two = register_and_token("forecast-two@example.com")
+    patient = client.post("/api/v1/patients", headers=one, json={
+        "external_id": "SYN-FORECAST", "first_name": "Morgan", "last_name": "Sample",
+    }).json()
+    client.post("/api/v1/rpm/thresholds", headers=one, json={
+        "kind": "heart_rate", "operator": "gt", "threshold": 100, "unit": "bpm",
+    })
+    client.post("/api/v1/rpm/observations", headers=one, json={
+        "patient_id": patient["id"], "kind": "heart_rate", "value": 120, "unit": "bpm",
+    })
+
+    model = client.get("/api/v1/analytics/workload-model", headers=one)
+    first_forecast = client.post("/api/v1/analytics/workload-forecast", headers=one, json={"staff_available": False})
+    second_forecast = client.post("/api/v1/analytics/workload-forecast", headers=two, json={"staff_available": False})
+
+    assert model.status_code == 200
+    assert model.json()["model_type"] == "logistic_regression"
+    assert model.json()["evaluation"]["evaluation_samples"] == 400
+    assert first_forecast.status_code == 200
+    assert first_forecast.json()["features"]["open_alerts"] == 1
+    assert first_forecast.json()["features"]["observations_24h"] == 1
+    assert first_forecast.json()["clinical_decision_support"] is False
+    assert second_forecast.json()["features"]["open_alerts"] == 0
+    assert second_forecast.json()["features"]["observations_24h"] == 0
+
+
+def test_workload_forecast_rejects_invalid_staffing_input():
+    headers = register_and_token("forecast-invalid@example.com")
+    response = client.post("/api/v1/analytics/workload-forecast", headers=headers, json={"staff_available": "unknown"})
+    assert response.status_code == 422
+
+
 def test_knowledge_retrieval_cites_only_current_tenant_documents():
     one = register_and_token("knowledge1@example.com")
     two = register_and_token("knowledge2@example.com")

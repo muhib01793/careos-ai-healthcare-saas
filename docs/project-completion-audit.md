@@ -4,7 +4,7 @@ Audit date: 2026-12-31
 Repository: `D:\CareOS AI`
 Branch: `main`
 Audited baseline: `b8ee80895f1cd9736a5d08325ad6f85e67ebf520`
-Current verified `origin/main`: `48d0291321b07e68a06e05f6d4fa742cdc4d50ba`
+Current verified `origin/main` before this analytics increment: `76f69115d0a05c749cd2c632bd207cdc58e1ed00`
 
 ## Verified baseline
 
@@ -23,14 +23,14 @@ Current verified `origin/main`: `48d0291321b07e68a06e05f6d4fa742cdc4d50ba`
 | 2. Authentication, multi-tenancy and RBAC | Registration/login, Argon2 hashes, bearer JWT, organizations, membership roles, tenant header, member management, role tests, and CORS preflights for tenant-header PATCH/DELETE requests. | Password recovery/invitations, session revocation/rotation, rate limiting, MFA option, stronger account lifecycle, broader authorization matrix tests. | 60% |
 | 3. Patient management | Synthetic patient create/list/search/detail/edit and tenant isolation; patient directory searches by name/reference and role-gates status changes including archive. | Paginated filtering, assignment, history/clinical-record domain, reactivation policy and richer audit/authorization coverage. | 44% |
 | 4. RPM | Simulated device enrollment, observations, thresholds, alerts and acknowledgement APIs; measurements and threshold values reject NaN/infinity and validation errors omit input values. | Useful patient/vitals dashboard, trend history, supported observation catalog and clinical range/unit validation, notification/escalation workflow, device lifecycle and provider adapter. | 36% |
-| 5. AI/ML analytics | Counts and a transparent open-alert review queue only. | Synthetic dataset pipeline, baseline model, train/evaluate/version model, metrics and explainability, prediction history/API/dashboard, clinician-review boundary tests. No clinical prediction is validated today. | 10% |
+| 5. AI/ML analytics | Deterministic logistic regression trained on generated operations-only data, held-out accuracy/precision/recall/Brier metrics, tenant-aggregate forecast APIs, and a dashboard forecast control. Output is synthetic and explicitly non-clinical. | Training/retraining API and persisted model/version lifecycle, broader evaluation, prediction history, richer UX, and clinical-review boundary work. No clinical prediction is implemented or validated. | 20% |
 | 6. AI voice agents | Persisted simulated workflow request/session records. | Provider protocol and sandbox adapter, outcomes/transcript model, retry/error handling, patient consent, human escalation and real-provider integration tests. No calls are made today. | 15% |
 | 7. Clinical assistant and RAG | Tenant-scoped text sources and keyword-overlap retrieval with citations/review flag. | Document lifecycle/processing, retrieval evaluation and stronger ranking, LLM provider abstraction, grounded answer/note drafts, clinician approval, prompt/data safety tests. No generated clinical answers today. | 25% |
 | 8. Care management and patient portal | Existing-account link to one patient and scoped read endpoint. | Patient identity/onboarding, portal-specific session and permissions, care plans/tasks/appointments/messages, secure document access and end-to-end portal flows. | 15% |
 | 9. Billing and EHR | Simulated ledger entries and local EHR mapping records. | Invoice lifecycle and UI, payment gateway sandbox/real adapter, import/export jobs, FHIR adapter contract, mapping validation/reconciliation, sync status/error recovery. No external charges or sync today. | 25% |
 | 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
 
-Overall estimate: **32%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
+Overall estimate: **33%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
 
 ## Implementation order
 
@@ -51,14 +51,14 @@ Each increment must be tested against synthetic data and explicitly identify unc
 
 ### Priority 1 — AI/ML analytics (highest priority)
 
-- [ ] Define and document a non-clinical prediction target; explicitly prohibit diagnosis, deterioration, or treatment outputs.
-- [ ] Create a reproducible synthetic dataset generator with fixed seeds and clear feature/label definitions.
-- [ ] Train a baseline model and keep a held-out synthetic evaluation split.
-- [ ] Report suitable evaluation metrics, dataset size, model version, and limitations; reject degenerate training data.
+- [x] Define and document a non-clinical workload prediction target; explicitly prohibit diagnosis, deterioration, or treatment outputs.
+- [x] Create a reproducible synthetic dataset generator with a fixed seed and clear operations feature/label definitions.
+- [x] Train a logistic-regression baseline and keep a held-out synthetic evaluation split.
+- [x] Report accuracy, precision, recall, Brier score, dataset sizes, model version, and limitations.
 - [ ] Add validated training, evaluation, and prediction APIs with tenant authorization and audit events where persisted tenant data is used.
 - [ ] Add prediction history only if the schema and retention model are defined; use an additive migration and test it on SQLite and PostgreSQL.
-- [ ] Add a frontend view that labels every output synthetic and requires clinician review before any clinical interpretation.
-- [ ] Add tests for evaluation quality, invalid input, tenant boundaries, and the no-clinical-decision-support contract.
+- [x] Add a frontend view that labels the output synthetic/non-clinical and requires clinician review before any clinical interpretation.
+- [x] Add tests for evaluation metrics, input validation, tenant boundaries, and the no-clinical-decision-support contract.
 
 ### Priority 2 — Clinical assistant and RAG
 

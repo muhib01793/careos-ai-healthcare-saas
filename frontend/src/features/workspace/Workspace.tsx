@@ -6,6 +6,7 @@ import './module.css'
 type Patient = { id: string; external_id: string; first_name: string; last_name: string; birth_year?: number; status: 'active' | 'inactive' | 'archived'; is_synthetic: boolean }
 type Summary = { patient_count: number; role: string; data_notice: string }
 type WorkspaceOption = { id: string; name: string; role: string }
+type WorkloadForecast = { predicted_high_workload: boolean; high_workload_probability: number; synthetic_model: boolean; clinical_decision_support: boolean; clinician_review_required: boolean }
 const sections = ['Overview', 'Patients', 'RPM monitoring', 'AI analytics', 'Voice agents', 'Clinical assistant', 'Patient portal', 'Billing', 'Integrations']
 
 export function Workspace({ onSignOut }: { onSignOut: () => void }) {
@@ -16,6 +17,8 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
   const [patients, setPatients] = useState<Patient[]>([])
   const [patientSearch, setPatientSearch] = useState('')
   const [moduleData, setModuleData] = useState<unknown>(null)
+  const [workloadForecast, setWorkloadForecast] = useState<WorkloadForecast | null>(null)
+  const [staffAvailable, setStaffAvailable] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [question, setQuestion] = useState('')
@@ -73,7 +76,7 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
       catch { setError('RPM data could not be loaded.') }
     }
     if (name === 'AI analytics') {
-      try { const [summaryResult, priorities] = await Promise.all([api.get('/analytics/summary'), api.get('/analytics/monitoring-priorities')]); setModuleData({ summary: summaryResult.data, monitoring_priorities: priorities.data }) }
+      try { const [summaryResult, priorities, model] = await Promise.all([api.get('/analytics/summary'), api.get('/analytics/monitoring-priorities'), api.get('/analytics/workload-model')]); setModuleData({ summary: summaryResult.data, monitoring_priorities: priorities.data, workload_model: model.data }); setWorkloadForecast(null) }
       catch { setError('Analytics summary could not be loaded.') }
     }
     if (name === 'Voice agents') {
@@ -150,9 +153,11 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
         </section>}
         {section !== 'Overview' && section !== 'Patients' && <section className="panel module-panel"><div className="panel-heading"><div><h3>{section} workspace</h3><p>Organization-scoped results. External services are marked simulated.</p></div>{['RPM monitoring','Voice agents','Clinical assistant','Billing','Integrations'].includes(section) && <button className="primary-action" disabled={busy} onClick={() => void addSectionSample()}>{busy ? 'Working…' : section === 'RPM monitoring' ? '+ Enroll simulated device' : section === 'Voice agents' ? '+ Queue check-in' : section === 'Clinical assistant' ? '+ Add sample source' : section === 'Billing' ? '+ Add simulated entry' : '+ Add demo connection'}</button>}</div>
           {section === 'Clinical assistant' && <form className="module-form" onSubmit={async (event) => { event.preventDefault(); try { const result = await api.post('/assistant/query', { question }); setModuleData(result.data) } catch { setError('Knowledge retrieval failed.') } }}><input aria-label="Question for source retrieval" value={question} onChange={event => setQuestion(event.target.value)} placeholder="Search organization-approved sources" maxLength={2000} /><button className="plain-action" type="submit">Retrieve sources</button><small>Keyword retrieval only. Review cited source material before any clinical use.</small></form>}
+          {section === 'AI analytics' && <form className="module-form" onSubmit={async event => { event.preventDefault(); try { const result = await api.post('/analytics/workload-forecast', { staff_available: staffAvailable }); setWorkloadForecast(result.data); setError('') } catch { setError('Synthetic workload forecast could not be generated.') } }}><label className="workload-staff-toggle"><input type="checkbox" checked={staffAvailable} onChange={event => setStaffAvailable(event.target.checked)} /> Care team available for workload scenario</label><button className="plain-action" type="submit">Run workload forecast</button><small>Generated logistic model; organization aggregates only. This is not patient risk, diagnosis, treatment, or clinical triage. Clinician review is required.</small></form>}
+          {section === 'AI analytics' && workloadForecast && <div className="workload-result" role="status"><strong>Simulated operations workload: {workloadForecast.predicted_high_workload ? 'Higher' : 'Lower'}</strong><p>Model probability: {(workloadForecast.high_workload_probability * 100).toFixed(1)}%. Synthetic model: {workloadForecast.synthetic_model ? 'yes' : 'no'}. Clinical decision support: no. Clinician review required.</p></div>}
           {section === 'Patient portal' && <div className="module-form"><input aria-label="Portal user email" type="email" value={portalEmail} onChange={event => setPortalEmail(event.target.value)} placeholder="Existing account email to link" /><button className="plain-action" disabled={busy} onClick={() => void addSectionSample()}>Grant access to first listed patient</button><small>Links an existing account to a synthetic patient record; the account can then read only that linked record.</small></div>}
           <pre>{moduleData ? JSON.stringify(moduleData, null, 2) : 'Loading module data…'}</pre></section>}
-        <div className="capability-note"><strong>Platform services</strong><p>Voice, clinical retrieval, patient portal, billing and external EHR/device connections are currently simulated or unavailable. Analytics are operational counts only, not clinical predictions.</p></div>
+        <div className="capability-note"><strong>Platform services</strong><p>Voice, clinical retrieval, patient portal, billing and external EHR/device connections are currently simulated or unavailable. Analytics include a synthetic non-clinical workload forecast; no clinical predictions are provided.</p></div>
       </div>
     </main>
   </div>

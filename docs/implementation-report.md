@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31 (PostgreSQL migrations verified)
+Updated: 2026-12-31 (synthetic workload model increment)
 
 ## Initial audit
 
@@ -16,7 +16,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 | 2. Authentication, multi-tenancy and RBAC | Registration creates an organization/admin membership; legacy accounts are backfilled. Explicit organization selection uses a validated membership header. Existing-account membership management, role changes/removal and admin/clinician write guards are implemented. CORS permits current PATCH/DELETE operations and the tenant header from configured frontend origins. | Tenant selection, viewer denial, member changes, last-admin safeguard and CORS preflight tests pass. Email invitations, MFA and session revocation remain absent. |
 | 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. The directory UI searches by name/reference and lets admins/clinicians update status, including archive. | API and isolation tests pass; frontend TypeScript and production build pass. Consent, assignment, reactivation policy and full patient timeline remain. Metadata audit events are recorded for core actions. |
 | 4. Remote patient monitoring | Simulated device records, observations, configurable per-kind thresholds, alert creation, acknowledgement and an open-alert work queue. Observation and threshold values reject NaN and infinities; request validation responses omit submitted input values. | SQLite workflow and invalid-number tests pass. No real device adapter, telemetry ingestion, unit catalog, notification or escalation. |
-| 5. AI/ML predictive analytics | Operational counts and a transparent rule-based review queue ranked by open threshold-alert count. | No AI/ML predictions are implemented. This is not clinical decision support. Clinical predictions require a validated model and clinician review. |
+| 5. AI/ML predictive analytics | Deterministic logistic-regression baseline trained on generated operations-only data, with held-out metrics, authenticated tenant-aggregate workload forecast APIs, and an analytics dashboard form. Outputs are labeled synthetic and non-clinical. | No clinical model or patient-risk prediction exists. Training runs in-process and is not persisted; retraining/version lifecycle and richer evaluation remain. This is not clinical decision support. |
 | 6. AI voice agents | Persisted workflow requests for check-ins and reminders. | Tests verify requests do not place calls. No telephony, speech, consent or vendor integration. |
 | 7. Clinical assistant + RAG | Organization-scoped documents and local keyword-overlap retrieval with cited excerpts and a clinician-review flag. | Retrieval and tenant isolation tests pass. No embeddings, generative RAG, document lifecycle, or clinical recommendations. |
 | 8. Care management + patient portal | Existing same-organization authenticated account can be linked to one patient; portal returns only that patient and observations. Portal record reads are audited. | Link/access and cross-tenant link tests pass. No patient signup, identity proofing, care plans, messaging, caregiver access or consent workflow. |
@@ -27,7 +27,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 24 passed after RPM numeric input validation was added.
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 28 passed after workload-model training, forecast, input-validation, and tenant-isolation coverage was added.
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
 - The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
@@ -41,8 +41,11 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - Patient directory search and role-gated status update UI: frontend TypeScript check and Vite production build passed.
 - Configuration tests verify production rejects built-in/example secrets while development defaults remain available; these remain part of the 24 passing backend tests.
 - RPM tests reject NaN/infinite measurements and thresholds; validation responses omit the submitted values, included in the 24 passing backend tests.
+- Synthetic workload logistic regression evaluates on 400 held-out generated records (accuracy 0.8400, precision 0.8753, recall 0.9433, Brier score 0.1090). Forecast APIs verify input validation, current-organization aggregates and the non-clinical contract; included in 28 passing backend tests.
+- Frontend TypeScript check and production build passed with the workload model report and forecast control integrated into AI analytics.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
-- GitHub `main` was independently verified at `48d0291321b07e68a06e05f6d4fa742cdc4d50ba` at the start of this continuation.
+- No database migration was needed for the in-process synthetic workload model.
+- GitHub `main` was verified at `76f69115d0a05c749cd2c632bd207cdc58e1ed00` before this workload-model increment.
 
 ## Service boundaries
 

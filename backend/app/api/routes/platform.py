@@ -1,4 +1,5 @@
 from uuid import UUID
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user, get_membership, require_roles
 from app.db.session import get_db
 from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceSession
+from app.services.workload_model import model_report, predict_workload
 
 router = APIRouter(tags=["platform"])
 
@@ -52,6 +54,10 @@ class ThresholdCreate(BaseModel):
     operator: str = Field(pattern="^(gt|lt|ge|le)$")
     threshold: float = Field(allow_inf_nan=False)
     unit: str = Field(min_length=1, max_length=20)
+
+
+class WorkloadForecastRequest(BaseModel):
+    staff_available: bool
 
 
 class DeviceCreate(BaseModel):
@@ -254,7 +260,26 @@ def analytics_summary(membership: Membership = Depends(get_membership), db: Sess
     obs = db.scalar(select(func.count(Observation.id)).where(Observation.organization_id == membership.organization_id)) or 0
     alerts = db.scalar(select(func.count(RPMAlert.id)).where(RPMAlert.organization_id == membership.organization_id, RPMAlert.status == "open")) or 0
     return {"simulated": True, "clinical_decision_support": False, "patients": total, "observations": obs,
-            "alerts": alerts, "message": "Operational counts only; no predictive or clinical model is configured."}
+            "alerts": alerts, "message": "Operational counts only; the separate demo workload forecast is non-clinical."}
+
+
+@router.get("/analytics/workload-model")
+def workload_model_status(membership: Membership = Depends(get_membership)):
+    return model_report()
+
+
+@router.post("/analytics/workload-forecast")
+def workload_forecast(payload: WorkloadForecastRequest, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    open_alerts = db.scalar(select(func.count(RPMAlert.id)).where(
+        RPMAlert.organization_id == membership.organization_id, RPMAlert.status == "open"
+    )) or 0
+    observations_24h = db.scalar(select(func.count(Observation.id)).where(
+        Observation.organization_id == membership.organization_id, Observation.recorded_at >= cutoff
+    )) or 0
+    result = predict_workload(open_alerts, observations_24h, datetime.now(timezone.utc).hour, payload.staff_available)
+    result["tenant_scope"] = "current organization aggregates"
+    return result
 
 
 @router.get("/analytics/monitoring-priorities")
