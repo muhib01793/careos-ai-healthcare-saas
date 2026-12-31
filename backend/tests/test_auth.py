@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -550,6 +552,105 @@ def test_cross_tenant_isolation_matrix_for_patient_documents_care_billing_and_po
     assert client.post("/api/v1/portal/access", headers=other, json={
         "patient_id": sibling["id"], "user_email": "isolation-portal@example.com",
     }).status_code == 404
+
+
+def test_appointment_staff_and_portal_lifecycle_is_patient_and_tenant_scoped():
+    staff = register_and_token("appointment-staff@example.com")
+    other = register_and_token("appointment-other@example.com")
+    portal = register_and_token("appointment-portal@example.com")
+    patient = client.post("/api/v1/patients", headers=staff, json={
+        "external_id": "SYN-APPT-1", "first_name": "Quinn", "last_name": "Sample",
+    }).json()
+    other_patient = client.post("/api/v1/patients", headers=other, json={
+        "external_id": "SYN-APPT-2", "first_name": "Reese", "last_name": "Sample",
+    }).json()
+    assert client.post("/api/v1/workspace/members", headers=staff, json={
+        "email": "appointment-portal@example.com", "role": "viewer",
+    }).status_code == 201
+
+    scheduled_at = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    staff_workspace_id = client.get("/api/v1/workspaces", headers=staff).json()[0]["id"]
+    portal_staff_headers = {**portal, "X-Organization-ID": staff_workspace_id}
+    assert client.post("/api/v1/appointments", headers=portal_staff_headers, json={
+        "patient_id": patient["id"], "scheduled_at": scheduled_at,
+    }).status_code == 403
+    direct = client.post("/api/v1/appointments", headers=staff, json={
+        "patient_id": patient["id"], "scheduled_at": scheduled_at, "duration_minutes": 45,
+        "reason": "Synthetic follow-up",
+    })
+    assert direct.status_code == 201
+    direct_id = direct.json()["id"]
+    assert direct.json()["status"] == "scheduled"
+    assert direct.json()["synthetic"] is True
+    assert client.get("/api/v1/appointments", headers=other).json() == []
+    assert client.patch(f"/api/v1/appointments/{direct_id}", headers=other, json={"status": "completed"}).status_code == 404
+    assert client.post("/api/v1/appointments", headers=other, json={
+        "patient_id": patient["id"], "scheduled_at": scheduled_at,
+    }).status_code == 404
+
+    assert client.post("/api/v1/portal/access", headers=staff, json={
+        "patient_id": patient["id"], "user_email": "appointment-portal@example.com",
+    }).status_code == 201
+    requested = client.post("/api/v1/portal/me/appointments", headers=portal, json={
+        "scheduled_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(),
+        "duration_minutes": 30, "reason": "Synthetic portal request",
+    })
+    assert requested.status_code == 201
+    request_id = requested.json()["id"]
+    portal_list = client.get("/api/v1/portal/me/appointments", headers=portal).json()
+    assert {item["id"] for item in portal_list["appointments"]} == {direct_id, request_id}
+    assert client.post(f"/api/v1/portal/me/appointments/{request_id}/cancel", headers=other).status_code == 403
+    assert client.post(f"/api/v1/appointments", headers=other, json={
+        "patient_id": other_patient["id"], "scheduled_at": scheduled_at,
+    }).status_code == 201
+    other_appointment_id = client.get("/api/v1/appointments", headers=other).json()[0]["id"]
+    assert client.post(f"/api/v1/portal/me/appointments/{other_appointment_id}/cancel", headers=portal).status_code == 404
+
+    accepted = client.patch(f"/api/v1/appointments/{request_id}", headers=staff, json={"status": "scheduled"})
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "scheduled"
+    assert client.post(f"/api/v1/portal/me/appointments/{request_id}/cancel", headers=portal).json()["status"] == "cancelled"
+    assert client.post(f"/api/v1/portal/me/appointments/{request_id}/cancel", headers=portal).status_code == 409
+    assert client.patch(f"/api/v1/appointments/{direct_id}", headers=staff, json={"status": "completed"}).json()["status"] == "completed"
+    assert client.patch(f"/api/v1/appointments/{direct_id}", headers=staff, json={"status": "scheduled"}).status_code == 409
+
+    assert client.post("/api/v1/appointments", headers=staff, json={
+        "patient_id": patient["id"], "scheduled_at": "2026-12-31T10:00:00", "duration_minutes": 60,
+    }).status_code == 422
+    assert client.post("/api/v1/appointments", headers=staff, json={
+        "patient_id": patient["id"], "scheduled_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+    }).status_code == 422
+    assert client.post("/api/v1/appointments", headers=staff, json={
+        "patient_id": patient["id"], "scheduled_at": scheduled_at, "duration_minutes": 4,
+    }).status_code == 422
+
+
+def test_portal_access_revocation_is_tenant_scoped_and_regrantable():
+    owner = register_and_token("portal-revoke-owner@example.com")
+    other = register_and_token("portal-revoke-other@example.com")
+    portal = register_and_token("portal-revoke-user@example.com")
+    patient = client.post("/api/v1/patients", headers=owner, json={
+        "external_id": "SYN-PORTAL-REVOKE", "first_name": "Avery", "last_name": "Sample",
+    }).json()
+    assert client.post("/api/v1/workspace/members", headers=owner, json={
+        "email": "portal-revoke-user@example.com", "role": "viewer",
+    }).status_code == 201
+    assert client.post("/api/v1/portal/access", headers=owner, json={
+        "patient_id": patient["id"], "user_email": "portal-revoke-user@example.com",
+    }).status_code == 201
+    assert client.get("/api/v1/portal/me", headers=portal).status_code == 200
+    assert client.delete(f"/api/v1/portal/access/{patient['id']}", headers=other).status_code == 404
+    assert client.get("/api/v1/portal/me", headers=portal).status_code == 200
+    assert client.delete(f"/api/v1/portal/access/{patient['id']}", headers=owner).status_code == 204
+    assert client.get("/api/v1/portal/me", headers=portal).status_code == 403
+    assert client.get("/api/v1/portal/me/care", headers=portal).status_code == 403
+    assert client.get("/api/v1/portal/me/appointments", headers=portal).status_code == 403
+    reactivated = client.post("/api/v1/portal/access", headers=owner, json={
+        "patient_id": patient["id"], "user_email": "portal-revoke-user@example.com",
+    })
+    assert reactivated.status_code == 201
+    assert reactivated.json()["reactivated"] is True
+    assert client.get("/api/v1/portal/me", headers=portal).status_code == 200
 
 
 def test_workspace_selection_and_member_role_management():

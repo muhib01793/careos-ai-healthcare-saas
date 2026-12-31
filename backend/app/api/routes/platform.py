@@ -6,12 +6,12 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_membership, require_roles
 from app.db.session import get_db
-from app.models import AuditEvent, BillingEntry, CarePlan, CareTask, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceEvent, VoiceSession
+from app.models import Appointment, AuditEvent, BillingEntry, CarePlan, CareTask, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceEvent, VoiceSession
 from app.services.workload_model import model_report, predict_workload
 from app.services.voice_provider import voice_provider
 from app.services.ehr_adapter import ehr_adapter
@@ -104,6 +104,30 @@ class AssistantQuery(BaseModel):
 class PortalLinkCreate(BaseModel):
     patient_id: UUID
     user_email: str = Field(min_length=3, max_length=320)
+
+
+class AppointmentDetails(BaseModel):
+    scheduled_at: datetime
+    duration_minutes: int = Field(default=30, ge=5, le=240)
+    reason: str = Field(default="", max_length=200)
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def require_future_timezone_aware_datetime(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Appointment time must include a timezone")
+        normalized = value.astimezone(timezone.utc)
+        if normalized <= datetime.now(timezone.utc):
+            raise ValueError("Appointment time must be in the future")
+        return normalized
+
+
+class AppointmentSchedule(AppointmentDetails):
+    patient_id: UUID
+
+
+class AppointmentStatusUpdate(BaseModel):
+    status: str = Field(pattern="^(scheduled|cancelled|completed|no_show)$")
 
 
 class CarePlanCreate(BaseModel):
@@ -531,6 +555,16 @@ def _care_task_json(task: CareTask) -> dict[str, object]:
             "details": task.details, "status": task.status, "due_at": task.due_at, "created_at": task.created_at}
 
 
+def _appointment_json(appointment: Appointment) -> dict[str, object]:
+    scheduled_at = appointment.scheduled_at
+    if scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
+    return {"id": str(appointment.id), "patient_id": str(appointment.patient_id),
+            "scheduled_at": scheduled_at.isoformat(), "duration_minutes": appointment.duration_minutes,
+            "reason": appointment.reason, "status": appointment.status, "synthetic": True,
+            "created_at": appointment.created_at}
+
+
 @router.get("/care/plans")
 def list_care_plans(patient_id: UUID | None = None, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     query = select(CarePlan).where(CarePlan.organization_id == membership.organization_id)
@@ -616,6 +650,58 @@ def update_care_task(task_id: UUID, payload: CareTaskUpdate, membership: Members
     db.commit()
     db.refresh(task)
     return _care_task_json(task)
+
+
+@router.get("/appointments")
+def list_appointments(patient_id: UUID | None = None, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    query = select(Appointment).where(Appointment.organization_id == membership.organization_id)
+    if patient_id is not None:
+        query = query.where(Appointment.patient_id == patient_id)
+    rows = db.scalars(query.order_by(Appointment.scheduled_at).limit(300)).all()
+    return [_appointment_json(row) for row in rows]
+
+
+@router.post("/appointments", status_code=status.HTTP_201_CREATED)
+def schedule_appointment(payload: AppointmentSchedule, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(
+        Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id,
+        Patient.status == "active",
+    ))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Active patient not found")
+    appointment = Appointment(
+        organization_id=membership.organization_id, patient_id=patient.id,
+        scheduled_at=payload.scheduled_at, duration_minutes=payload.duration_minutes,
+        reason=payload.reason.strip(), status="scheduled", created_by_user_id=membership.user_id,
+    )
+    db.add(appointment)
+    db.flush()
+    record_audit(db, membership, "appointment.scheduled", "appointment", appointment.id, "Synthetic appointment scheduled")
+    db.commit()
+    db.refresh(appointment)
+    return _appointment_json(appointment)
+
+
+@router.patch("/appointments/{appointment_id}")
+def update_appointment_status(appointment_id: UUID, payload: AppointmentStatusUpdate,
+                              membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    appointment = db.scalar(select(Appointment).where(
+        Appointment.id == appointment_id, Appointment.organization_id == membership.organization_id
+    ))
+    if appointment is None:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    transitions = {
+        "requested": {"scheduled", "cancelled"},
+        "scheduled": {"cancelled", "completed", "no_show"},
+    }
+    if payload.status not in transitions.get(appointment.status, set()):
+        raise HTTPException(status_code=409, detail="Invalid appointment status transition")
+    appointment.status = payload.status
+    record_audit(db, membership, f"appointment.{payload.status}", "appointment", appointment.id,
+                 f"Synthetic appointment status changed to {payload.status}")
+    db.commit()
+    db.refresh(appointment)
+    return _appointment_json(appointment)
 
 
 @router.get("/knowledge/documents")
@@ -778,7 +864,17 @@ def create_portal_link(payload: PortalLinkCreate, membership: Membership = Depen
         raise HTTPException(status_code=404, detail="Patient or active user not found")
     if db.scalar(select(Membership.id).where(Membership.organization_id == membership.organization_id, Membership.user_id == user.id)) is None:
         raise HTTPException(status_code=404, detail="User is not a member of this organization")
-    if db.scalar(select(PortalAccess).where((PortalAccess.patient_id == patient.id) | (PortalAccess.user_id == user.id))):
+    existing_link = db.scalar(select(PortalAccess).where(
+        or_(PortalAccess.patient_id == patient.id, PortalAccess.user_id == user.id)
+    ))
+    if existing_link is not None:
+        if (existing_link.patient_id == patient.id and existing_link.user_id == user.id
+                and existing_link.organization_id == membership.organization_id and not existing_link.is_active):
+            existing_link.is_active = True
+            record_audit(db, membership, "portal.access.reactivated", "portal_access", existing_link.id,
+                         "Portal link reactivated for the same patient and account")
+            db.commit()
+            return {"patient_id": str(patient.id), "user_id": str(user.id), "active": True, "reactivated": True}
         raise HTTPException(status_code=409, detail="Patient or user already has portal access")
     link = PortalAccess(organization_id=membership.organization_id, patient_id=patient.id, user_id=user.id)
     db.add(link)
@@ -788,14 +884,34 @@ def create_portal_link(payload: PortalLinkCreate, membership: Membership = Depen
     return {"patient_id": str(patient.id), "user_id": str(user.id), "active": True}
 
 
-@router.get("/portal/me")
-def patient_portal_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+@router.delete("/portal/access/{patient_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_portal_link(patient_id: UUID, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    link = db.scalar(select(PortalAccess).where(
+        PortalAccess.patient_id == patient_id, PortalAccess.organization_id == membership.organization_id
+    ))
+    if link is None:
+        raise HTTPException(status_code=404, detail="Portal link not found")
+    if link.is_active:
+        link.is_active = False
+        record_audit(db, membership, "portal.access.revoked", "portal_access", link.id, "Portal access revoked")
+        db.commit()
+
+
+def _active_portal_patient(user: User, db: Session) -> tuple[PortalAccess, Patient]:
     link = db.scalar(select(PortalAccess).where(PortalAccess.user_id == user.id, PortalAccess.is_active.is_(True)))
     if link is None:
         raise HTTPException(status_code=403, detail="Patient portal access is not linked to this account")
-    patient = db.scalar(select(Patient).where(Patient.id == link.patient_id, Patient.organization_id == link.organization_id))
+    patient = db.scalar(select(Patient).where(
+        Patient.id == link.patient_id, Patient.organization_id == link.organization_id
+    ))
     if patient is None:
         raise HTTPException(status_code=404, detail="Linked patient is no longer available")
+    return link, patient
+
+
+@router.get("/portal/me")
+def patient_portal_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    link, patient = _active_portal_patient(user, db)
     observations = db.scalars(select(Observation).where(Observation.patient_id == patient.id, Observation.organization_id == link.organization_id).order_by(Observation.recorded_at.desc()).limit(25)).all()
     db.add(AuditEvent(organization_id=link.organization_id, actor_user_id=user.id, action="portal.patient_record.viewed",
                       resource_type="patient", resource_id=str(patient.id), details="Linked synthetic portal record viewed"))
@@ -807,9 +923,7 @@ def patient_portal_me(user: User = Depends(get_current_user), db: Session = Depe
 
 @router.get("/portal/me/care")
 def patient_portal_care(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    link = db.scalar(select(PortalAccess).where(PortalAccess.user_id == user.id, PortalAccess.is_active.is_(True)))
-    if link is None:
-        raise HTTPException(status_code=403, detail="Patient portal access is not linked to this account")
+    link, _patient = _active_portal_patient(user, db)
     plans = db.scalars(select(CarePlan).where(
         CarePlan.patient_id == link.patient_id, CarePlan.organization_id == link.organization_id
     ).order_by(CarePlan.created_at.desc())).all()
@@ -821,6 +935,55 @@ def patient_portal_care(user: User = Depends(get_current_user), db: Session = De
     db.commit()
     return {"care_plans": [_care_plan_json(plan) for plan in plans], "tasks": [_care_task_json(task) for task in tasks],
             "patient_scope": "linked_patient_only", "synthetic": True}
+
+
+@router.get("/portal/me/appointments")
+def list_patient_portal_appointments(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    link, _patient = _active_portal_patient(user, db)
+    rows = db.scalars(select(Appointment).where(
+        Appointment.patient_id == link.patient_id, Appointment.organization_id == link.organization_id
+    ).order_by(Appointment.scheduled_at).limit(100)).all()
+    db.add(AuditEvent(organization_id=link.organization_id, actor_user_id=user.id, action="portal.appointments.viewed",
+                      resource_type="patient", resource_id=str(link.patient_id), details="Linked synthetic appointments viewed"))
+    db.commit()
+    return {"appointments": [_appointment_json(row) for row in rows], "patient_scope": "linked_patient_only", "synthetic": True}
+
+
+@router.post("/portal/me/appointments", status_code=status.HTTP_201_CREATED)
+def request_patient_portal_appointment(payload: AppointmentDetails, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    link, patient = _active_portal_patient(user, db)
+    if patient.status != "active":
+        raise HTTPException(status_code=409, detail="Appointments can only be requested for an active linked patient")
+    appointment = Appointment(
+        organization_id=link.organization_id, patient_id=patient.id, scheduled_at=payload.scheduled_at,
+        duration_minutes=payload.duration_minutes, reason=payload.reason.strip(), status="requested",
+        created_by_user_id=user.id,
+    )
+    db.add(appointment)
+    db.add(AuditEvent(organization_id=link.organization_id, actor_user_id=user.id, action="portal.appointment.requested",
+                      resource_type="patient", resource_id=str(patient.id), details="Synthetic appointment requested for clinician review"))
+    db.commit()
+    db.refresh(appointment)
+    return _appointment_json(appointment)
+
+
+@router.post("/portal/me/appointments/{appointment_id}/cancel")
+def cancel_patient_portal_appointment(appointment_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    link, _patient = _active_portal_patient(user, db)
+    appointment = db.scalar(select(Appointment).where(
+        Appointment.id == appointment_id, Appointment.patient_id == link.patient_id,
+        Appointment.organization_id == link.organization_id,
+    ))
+    if appointment is None:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if appointment.status not in {"requested", "scheduled"}:
+        raise HTTPException(status_code=409, detail="Appointment can no longer be cancelled")
+    appointment.status = "cancelled"
+    db.add(AuditEvent(organization_id=link.organization_id, actor_user_id=user.id, action="portal.appointment.cancelled",
+                      resource_type="appointment", resource_id=str(appointment.id), details="Linked patient cancelled synthetic appointment"))
+    db.commit()
+    db.refresh(appointment)
+    return _appointment_json(appointment)
 
 
 @router.get("/ehr/mappings")

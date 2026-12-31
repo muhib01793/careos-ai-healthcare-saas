@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31 (cross-tenant regression coverage increment)
+Updated: 2026-12-31 (appointment and portal authorization increment)
 
 ## Initial audit
 
@@ -19,7 +19,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 | 5. AI/ML predictive analytics | Deterministic logistic-regression baseline trained on generated operations-only data, with held-out metrics, authenticated tenant-aggregate workload forecast APIs, and an analytics dashboard form. Outputs are labeled synthetic and non-clinical. | No clinical model or patient-risk prediction exists. Training runs in-process and is not persisted; retraining/version lifecycle and richer evaluation remain. This is not clinical decision support. |
 | 6. AI voice agents | Provider protocol with a simulated adapter, persisted workflow status transitions, and tenant-scoped synthetic conversation/status history. UI can inspect history and advance simulated states. | Tests verify no calls are placed and history is isolated. No telephony, speech, patient consent workflow, provider credentials, real-provider adapter, or human escalation. |
 | 7. Clinical assistant + RAG | Bounded organization-scoped text ingestion, tenant-scoped BM25 retrieval with ranked citations, source update/delete, and an extractive source-summary draft marked pending clinician review. | Tests cover ranking, citations, lifecycle, and tenant isolation. No embeddings, LLM provider, generated clinical note, document file-processing pipeline, or clinical recommendations. |
-| 8. Care management + patient portal | Active portal links scope authenticated accounts to one patient. Added tenant-scoped care-plan/task APIs, linked-patient care reads, task status updates, and a synthetic care-management UI. | PostgreSQL revision `0007_care_plans_tasks` is applied and its two empty tables, indexes, and foreign keys are verified. SQLite tests cover patient/tenant boundaries and viewer denial; frontend production build passes. Appointments, onboarding/identity proofing, messaging, caregiver access, and consent workflow remain. |
+| 8. Care management + patient portal | Active portal links scope authenticated accounts to one patient; access can be revoked and reactivated for the same linked account. Added appointment requests, staff scheduling, status transitions, portal viewing/cancellation, audit events, and UI. | Additive migration `0008_appointments` is authored and offline PostgreSQL SQL generation passes; live application is pending a database identity/schema precheck. SQLite tests cover lifecycle, invalid times, RBAC, cross-tenant access, and portal revocation. Onboarding/identity proofing, messaging, caregiver access, and consent workflow remain. |
 | 9. Billing + EHR integration | Audited simulated invoice draft/issue/void lifecycle with tenant checks and role-gated UI. Added a simulated FHIR R4-shaped Patient/Observation export preview and admin-only Patient import-validation preview. | Tests verify export is tenant-scoped and import is validation-only; no records are imported and no external EHR is contacted. No immutable accounting ledger, payment processing, claims, real FHIR transport, terminology mapping, or reconciliation. |
 | 10. Production readiness | Secret/build/backup ignore rules, recovery notes, metadata audit events, explicit simulation boundaries, and GitHub Actions checks for backend tests/dependencies, offline PostgreSQL migration SQL, and frontend type-check/build. | Not production ready: no security/privacy review, audit retention/export controls, observability, deployment, backup drills, compliance evidence, provider credentials or clinical validation. Hosted CI has not yet been observed for the newly added workflow. |
 
@@ -27,7 +27,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 33 passed after explicit cross-tenant regression coverage was added (one upstream Starlette/httpx deprecation warning).
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 35 passed after appointment and portal authorization coverage was added (one upstream Starlette/httpx deprecation warning).
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
 - The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
@@ -54,6 +54,8 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - Current EHR preview increment requires no database migration; PostgreSQL remains at verified revision `0007_care_plans_tasks`.
 - Added `.github/workflows/ci.yml`. Its backend dependency check, 32-test suite, PostgreSQL offline migration SQL generation through `0007_care_plans_tasks`, and frontend TypeScript/Vite build all passed in the local environment. The GitHub-hosted workflow result is pending push-triggered execution.
 - Added an API isolation matrix for patient reads/writes and RPM creation, knowledge listing/mutation/retrieval, care-plan/task listing and mutation, invoice listing/mutation, and linked-patient portal access despite a forged organization header. The full suite now has 33 passing tests.
+- Added `0008_appointments` as an additive migration with organization/patient/user foreign keys, status/duration checks and lookup indexes. Full offline SQL generation through this revision passed; it has not yet been applied to PostgreSQL.
+- Appointment API/UI checks cover future timezone-aware input, duration bounds, staff scheduling, portal requests, staff transitions, linked-patient cancellation, cross-tenant denial, role denial, and audit writes. Portal access revoke/reactivate is tenant-scoped and tested. Full backend suite: 35 passed; frontend production build and dependency check passed.
 - `alembic check` remains blocked by pre-existing model/schema differences on uniqueness for `users.email` and `organizations.slug` (plus the related `ix_users_email` uniqueness mismatch). The check is read-only and did not change schema; the new voice and care tables were not listed as drift.
 - Clinical assistant retrieval uses tenant-scoped BM25 ranking; document mutation and extractive summary drafts return source citations and a clinician-review state. Cross-tenant lifecycle/retrieval tests pass; no LLM or generated clinical text is connected.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
