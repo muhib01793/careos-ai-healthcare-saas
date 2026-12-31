@@ -283,6 +283,8 @@ def test_knowledge_retrieval_cites_only_current_tenant_documents():
         "question": "How is synthetic patient enrollment reviewed?",
     }).json()
     assert draft["status"] == "draft_pending_clinician_review"
+    assert draft["provider"] == "local_extractive"
+    assert draft["simulated"] is True
     assert draft["review_required"] is True
     assert draft["clinical_guidance"] is False
     assert "Synthetic patient enrollment review" in draft["draft"]
@@ -303,6 +305,35 @@ def test_knowledge_retrieval_cites_only_current_tenant_documents():
     assert updated.json()["title"] == "Updated synthetic guide"
     assert client.delete(f"/api/v1/knowledge/documents/{document_id}", headers=one).status_code == 204
     assert client.get("/api/v1/knowledge/documents", headers=one).json() == []
+
+
+def test_assistant_provider_failure_is_sanitized_and_audited(monkeypatch):
+    from app.services.clinical_assistant import AssistantProviderError
+
+    headers = register_and_token("assistant-provider-failure@example.com")
+    added = client.post("/api/v1/knowledge/documents", headers=headers, json={
+        "title": "Synthetic provider failure source", "source_label": "Test handbook",
+        "content": "Synthetic follow-up work is reviewed by the care team.",
+    })
+    assert added.status_code == 201
+
+    class BrokenProvider:
+        name = "openai_compatible"
+        simulated = False
+
+        def draft(self, _question, _citations):
+            raise AssistantProviderError("upstream secret and response payload")
+
+    monkeypatch.setattr("app.api.routes.platform.assistant_provider", lambda: BrokenProvider())
+    response = client.post("/api/v1/assistant/note-draft", headers=headers, json={
+        "question": "How is synthetic follow-up work reviewed?",
+    })
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Configured language model is unavailable; retry later"
+    assert "upstream secret" not in response.text
+    audit = client.get("/api/v1/audit/events", headers=headers).json()
+    failure = next(item for item in audit if item["action"] == "assistant.draft.provider_failed")
+    assert "response payload" not in failure["details"]
 
 
 def test_voice_billing_ehr_and_patient_portal_workflows_are_explicitly_simulated():

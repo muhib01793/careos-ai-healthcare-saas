@@ -15,6 +15,7 @@ from app.models import Appointment, AuditEvent, BillingEntry, CarePlan, CareTask
 from app.services.workload_model import model_report, predict_workload
 from app.services.voice_provider import voice_provider
 from app.services.ehr_adapter import ehr_adapter
+from app.services.clinical_assistant import AssistantProviderError, assistant_provider
 
 router = APIRouter(tags=["platform"])
 
@@ -786,27 +787,62 @@ def _source_citations(question: str, organization_id: UUID, db: Session) -> list
     } for score, document, terms in scored[:3]]
 
 
+@router.get("/assistant/status")
+def assistant_status():
+    provider = assistant_provider()
+    return {"provider": provider.name, "simulated": provider.simulated,
+            "external_provider_enabled": not provider.simulated,
+            "clinical_guidance": False, "clinician_review_required": True}
+
+
 @router.post("/assistant/query")
 def assistant_query(payload: AssistantQuery, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Provide a non-empty question")
     citations = _source_citations(question, membership.organization_id, db)
-    return {"answer": "Retrieved source excerpts for clinician review. This system does not generate or validate clinical recommendations." if citations else "No matching organization-approved source was found. No clinical answer was generated.",
-            "citations": citations, "simulated": True, "retrieval": "tenant_scoped_bm25_extracts", "clinical_guidance": False,
+    provider = assistant_provider()
+    answer = "No matching organization-approved source was found. No answer was generated."
+    if citations:
+        try:
+            answer = provider.draft(question, citations)
+        except AssistantProviderError:
+            record_audit(db, membership, "assistant.query.provider_failed", "assistant_query", "tenant-scoped",
+                         "Configured provider failed; no source content or credentials recorded")
+            db.commit()
+            raise HTTPException(status_code=503, detail="Configured language model is unavailable; retry later") from None
+    record_audit(db, membership, "assistant.query.completed", "assistant_query", "tenant-scoped",
+                 f"Provider={provider.name}; citations={len(citations)}; clinician review required")
+    db.commit()
+    return {"answer": answer, "citations": citations, "provider": provider.name,
+            "simulated": provider.simulated, "generated": bool(citations),
+            "retrieval": "tenant_scoped_bm25_extracts", "clinical_guidance": False,
             "review_required": True}
 
 
 @router.post("/assistant/note-draft")
 def assistant_note_draft(payload: AssistantQuery, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
-    citations = _source_citations(payload.question.strip(), membership.organization_id, db)
-    draft = "\n".join(f"Source: {item['title']} ({item['source']})\n{item['excerpt']}" for item in citations)
+    question = payload.question.strip()
+    citations = _source_citations(question, membership.organization_id, db)
+    provider = assistant_provider()
+    try:
+        draft = provider.draft(question, citations)
+    except AssistantProviderError:
+        record_audit(db, membership, "assistant.draft.provider_failed", "clinical_draft", "tenant-scoped",
+                     "Configured provider failed; no source content or credentials recorded")
+        db.commit()
+        raise HTTPException(status_code=503, detail="Configured language model is unavailable; retry later") from None
+    record_audit(db, membership, "assistant.draft.generated", "clinical_draft", "tenant-scoped",
+                 f"Provider={provider.name}; citations={len(citations)}; pending clinician review")
+    db.commit()
     return {
         "draft": draft,
         "status": "draft_pending_clinician_review",
         "citations": citations,
-        "retrieval": "tenant_scoped_bm25_extractive_only",
-        "simulated": True,
+        "provider": provider.name,
+        "retrieval": "tenant_scoped_bm25_extracts",
+        "simulated": provider.simulated,
+        "generated": bool(citations),
         "clinical_guidance": False,
         "review_required": True,
         "message": "This is an extractive source summary, not generated clinical content. A clinician must verify the source material before use.",

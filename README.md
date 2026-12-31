@@ -11,13 +11,15 @@ CareOS AI is a development healthcare operations platform built with React, Type
 - Simulated device enrollment, configurable threshold rules, generated RPM alerts, and clinician acknowledgement.
 - Tenant-scoped metadata audit events for patient, RPM, portal, workflow, knowledge, billing and mapping actions.
 - A rule-based monitoring review queue based on open alerts; it is not a predictive model or diagnosis.
-- Tenant-scoped keyword retrieval over organization-managed sources, returning source excerpts and citations for clinician review. It does not generate clinical recommendations.
+- Tenant-scoped BM25 retrieval over organization-managed sources with database-sourced citations. Draft generation defaults to a local extractive provider; an OpenAI-compatible provider can be explicitly configured. Every output is an unverified draft for clinician review and is not clinical guidance.
 - Queued voice workflow requests that never place calls without a provider.
 - Patient identity links that limit portal reads to one linked patient record.
 - Simulated billing ledger entries and tenant-scoped EHR resource mappings.
 - React sign-in and authenticated workspace with patient directory, module navigation, and simulated workflow controls.
 
-External device, EHR, voice, knowledge, and payment providers are not connected. Analytics are operational counts and threshold alerts, not AI/ML predictions. RPM observations are manually submitted synthetic records. Voice requests are queued without calls; document retrieval uses simple local keyword overlap and requires clinician review; billing entries never charge; EHR mappings never synchronize. Patient portal access uses an existing authenticated CareOS account linked by an organization administrator or clinician. Email invitations, real provider connections, validated analytics and clinical validation remain unimplemented.
+External device, EHR, voice, and payment providers are not connected. The LLM provider is disabled by default. Analytics are operational counts and threshold alerts, not clinical predictions. RPM observations are manually submitted synthetic records. Voice requests are queued without calls; billing entries never charge; EHR mappings never synchronize. Patient portal access uses an existing authenticated CareOS account linked by an organization administrator or clinician. Email invitations, real device/voice/payment/EHR connections, verified LLM connectivity, clinical validation and production safeguards remain incomplete.
+
+To opt into an OpenAI-compatible language-model adapter for synthetic source excerpts, set `LLM_PROVIDER=openai_compatible`, `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY` in the ignored local `.env`. The URL must use HTTPS except for localhost in development/test. Never place a real patient record in the project or send it to a provider. Model output is always an unverified clinician-review draft; only source citations returned by tenant-scoped retrieval are included.
 
 ## Requirements and local setup (PowerShell)
 
