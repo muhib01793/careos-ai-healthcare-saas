@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy import select
 from sqlalchemy.pool import StaticPool
@@ -38,6 +39,27 @@ def test_health():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_readiness_checks_database_connection():
+    response = client.get("/health/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "database": "connected"}
+
+
+def test_readiness_returns_sanitized_unavailable_response():
+    class UnavailableDatabase:
+        def execute(self, statement):
+            raise OperationalError("SELECT 1", {}, RuntimeError("private connection detail"))
+
+    def unavailable_db():
+        yield UnavailableDatabase()
+
+    app.dependency_overrides[get_db] = unavailable_db
+    response = client.get("/health/ready")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database unavailable"}
+    assert "private connection detail" not in response.text
 
 
 def test_me_requires_bearer_token():

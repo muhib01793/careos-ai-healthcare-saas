@@ -12,7 +12,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 
 | Phase | Implemented | Verification and remaining work |
 | --- | --- | --- |
-| 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime and fresh `.venv`. | Frontend build and backend tests pass. PostgreSQL 18.6 connection verified; migrations through `0005_membership_unique` applied and catalog-checked. |
+| 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime, fresh `.venv`, liveness and DB readiness endpoints. | Direct readiness request against PostgreSQL 18.6 returns 200; backend tests pass. Structured request logging, production configuration hardening and deployment setup remain. |
 | 2. Authentication, multi-tenancy and RBAC | Registration creates an organization/admin membership; legacy accounts are backfilled. Explicit organization selection uses a validated membership header. Existing-account membership management, role changes/removal and admin/clinician write guards are implemented. | Tenant selection, viewer denial, member changes and last-admin safeguard tests pass. Email invitations, MFA and session revocation remain absent. |
 | 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. | API and isolation tests pass. Archive, consent and full patient timeline remain. Metadata audit events are recorded for core actions. |
 | 4. Remote patient monitoring | Simulated device records, observations, configurable per-kind thresholds, alert creation, acknowledgement and an open-alert work queue. | SQLite workflow tests pass. No real device adapter, telemetry ingestion, unit catalog, notification or escalation. |
@@ -27,7 +27,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 13 passed.
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 15 passed.
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
 - The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
@@ -36,7 +36,8 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - Post-migration read-only inspection confirmed revision `0005_membership_unique`, all 16 expected tables, all 16 primary keys, all 9 expected unique constraints, all 21 named migration indexes, and all 22 foreign keys. No unexpected user-schema tables were found.
 - A later read-only row-count check confirmed all 15 application tables are empty; no data was changed.
 - The application SQLAlchemy engine successfully queried `current_database()`, `current_user`, and PostgreSQL version after migration.
-- Backend tests after migration: 13 passed (SQLite-isolated tests).
+- `GET /health/ready` against the configured PostgreSQL database returned `200 {"status":"ready","database":"connected"}`.
+- Backend tests after readiness implementation: 15 passed (SQLite-isolated tests; healthy and unavailable readiness cases covered).
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
 - GitHub `main` was last verified at `14704d61d3396e5e601be80a7985e450b1c524cb` in `https://github.com/muhib01793/careos-ai-healthcare-saas.git` before this report update.
 
