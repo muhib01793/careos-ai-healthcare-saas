@@ -5,7 +5,7 @@ import re
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from app.services.workload_model import model_report, predict_workload
 from app.services.voice_provider import voice_provider
 from app.services.ehr_adapter import ehr_adapter
 from app.services.clinical_assistant import AssistantProviderError, assistant_provider
+from app.services.synthetic_review_model import FEATURE_NAMES as REVIEW_FEATURES, MODEL as synthetic_review_model
 
 router = APIRouter(tags=["platform"])
 
@@ -64,6 +65,14 @@ class ThresholdCreate(BaseModel):
 
 class WorkloadForecastRequest(BaseModel):
     staff_available: bool
+
+
+class SyntheticReviewFeatures(BaseModel):
+    age_years: float = Field(ge=18, le=110, allow_inf_nan=False)
+    heart_rate_bpm: float = Field(ge=30, le=250, allow_inf_nan=False)
+    spo2_percent: float = Field(ge=50, le=100, allow_inf_nan=False)
+    systolic_bp_mmhg: float = Field(ge=50, le=250, allow_inf_nan=False)
+    heart_rate_delta_bpm: float = Field(ge=-100, le=100, allow_inf_nan=False)
 
 
 class DeviceCreate(BaseModel):
@@ -365,6 +374,76 @@ def workload_forecast(payload: WorkloadForecastRequest, membership: Membership =
     result = predict_workload(open_alerts, observations_24h, datetime.now(timezone.utc).hour, payload.staff_available)
     result["tenant_scope"] = "current organization aggregates"
     return result
+
+
+@router.get("/analytics/synthetic-review-model")
+def synthetic_review_model_status(membership: Membership = Depends(get_membership)):
+    return synthetic_review_model.report()
+
+
+@router.post("/analytics/synthetic-review-priority/{patient_id}")
+def predict_synthetic_review_priority(patient_id: UUID,
+                                      membership: Membership = Depends(require_roles("admin", "clinician")),
+                                      db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(
+        Patient.id == patient_id, Patient.organization_id == membership.organization_id
+    ))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if not patient.is_synthetic:
+        raise HTTPException(status_code=422, detail="Synthetic review model accepts synthetic patient records only")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    rows = db.scalars(select(Observation).where(
+        Observation.organization_id == membership.organization_id,
+        Observation.patient_id == patient.id,
+        Observation.kind.in_(("heart_rate", "spo2", "systolic_bp")),
+        Observation.source == "simulated",
+    ).order_by(Observation.recorded_at.desc()).limit(300)).all()
+    histories: dict[str, list[Observation]] = {kind: [] for kind in ("heart_rate", "spo2", "systolic_bp")}
+    for row in rows:
+        recorded_at = row.recorded_at
+        if recorded_at.tzinfo is None:
+            recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+        if recorded_at >= cutoff:
+            histories[row.kind].append(row)
+    if any(not histories[kind] for kind in histories):
+        raise HTTPException(status_code=422, detail="Synthetic review proxy requires recent simulated heart_rate, spo2, and systolic_bp observations")
+    expected_units = {"heart_rate": {"bpm"}, "spo2": {"%", "percent"}, "systolic_bp": {"mmhg"}}
+    for kind, history in histories.items():
+        if history[0].unit.strip().lower() not in expected_units[kind]:
+            raise HTTPException(status_code=422, detail=f"Synthetic review proxy received an unsupported {kind} unit")
+    age_years = datetime.now(timezone.utc).year - patient.birth_year if patient.birth_year else 60
+    heart_rate_history = histories["heart_rate"]
+    features = {
+        "age_years": float(age_years),
+        "heart_rate_bpm": float(heart_rate_history[0].value),
+        "spo2_percent": float(histories["spo2"][0].value),
+        "systolic_bp_mmhg": float(histories["systolic_bp"][0].value),
+        "heart_rate_delta_bpm": float(heart_rate_history[0].value - heart_rate_history[1].value) if len(heart_rate_history) > 1 else 0.0,
+    }
+    try:
+        validated_features = SyntheticReviewFeatures(**features)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Synthetic observations are outside the model input bounds") from None
+    values = [getattr(validated_features, feature) for feature in REVIEW_FEATURES]
+    probability = synthetic_review_model.predict_probability(values)
+    priority = "elevated_review_prompt" if probability >= synthetic_review_model.threshold else "baseline_review_prompt"
+    record_audit(db, membership, "analytics.synthetic_review_prediction", "patient", patient.id,
+                 f"{synthetic_review_model.report()['model_version']}; {priority}; synthetic only")
+    db.commit()
+    return {
+        "patient_id": str(patient.id),
+        "model_version": synthetic_review_model.report()["model_version"],
+        "synthetic_label_probability": round(probability, 4),
+        "simulated_review_priority": priority,
+        "decision_threshold": synthetic_review_model.threshold,
+        "features_used": features,
+        "source_window": "seven_days_of_simulated_observations",
+        "synthetic_model": True,
+        "clinical_decision_support": False,
+        "clinician_review_required": True,
+        "message": "This score estimates only an invented synthetic label. It is not a clinical risk estimate, diagnosis, triage result, or treatment recommendation.",
+    }
 
 
 @router.get("/analytics/monitoring-priorities")

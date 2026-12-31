@@ -11,6 +11,7 @@ CareOS AI is a development healthcare operations platform built with React, Type
 - Simulated device enrollment, configurable threshold rules, generated RPM alerts, and clinician acknowledgement.
 - Tenant-scoped metadata audit events for patient, RPM, portal, workflow, knowledge, billing and mapping actions.
 - A rule-based monitoring review queue based on open alerts; it is not a predictive model or diagnosis.
+- Experimental synthetic RPM review-priority model trained and evaluated only on generated labels; it is not a patient-risk estimate, diagnosis, or clinical decision-support feature.
 - Tenant-scoped BM25 retrieval over organization-managed sources with database-sourced citations. Draft generation defaults to a local extractive provider; an OpenAI-compatible provider can be explicitly configured. Every output is an unverified draft for clinician review and is not clinical guidance.
 - Queued voice workflow requests that never place calls without a provider.
 - Patient identity links that limit portal reads to one linked patient record.

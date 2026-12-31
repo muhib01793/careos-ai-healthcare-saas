@@ -255,6 +255,41 @@ def test_workload_forecast_rejects_invalid_staffing_input():
     assert response.status_code == 422
 
 
+def test_synthetic_review_priority_uses_only_tenant_synthetic_observations():
+    from app.services.synthetic_review_model import MODEL_VERSION
+
+    owner = register_and_token("synthetic-review-owner@example.com")
+    other = register_and_token("synthetic-review-other@example.com")
+    viewer = register_and_token("synthetic-review-viewer@example.com")
+    assert client.post("/api/v1/workspace/members", headers=owner, json={
+        "email": "synthetic-review-viewer@example.com", "role": "viewer",
+    }).status_code == 201
+    patient = client.post("/api/v1/patients", headers=owner, json={
+        "external_id": "SYN-REVIEW-1", "first_name": "Robin", "last_name": "Sample", "birth_year": 1980,
+    }).json()
+    report = client.get("/api/v1/analytics/synthetic-review-model", headers=owner)
+    assert report.status_code == 200
+    assert report.json()["model_version"] == MODEL_VERSION
+    assert report.json()["clinical_decision_support"] is False
+    assert client.post(f"/api/v1/analytics/synthetic-review-priority/{patient['id']}", headers=owner).status_code == 422
+    for kind, value, unit in (("heart_rate", 92, "bpm"), ("spo2", 96, "%"), ("systolic_bp", 118, "mmHg")):
+        assert client.post("/api/v1/rpm/observations", headers=owner, json={
+            "patient_id": patient["id"], "kind": kind, "value": value, "unit": unit,
+        }).status_code == 201
+    prediction = client.post(f"/api/v1/analytics/synthetic-review-priority/{patient['id']}", headers=owner)
+    assert prediction.status_code == 200
+    assert prediction.json()["model_version"] == MODEL_VERSION
+    assert prediction.json()["synthetic_model"] is True
+    assert prediction.json()["clinical_decision_support"] is False
+    assert prediction.json()["clinician_review_required"] is True
+    assert 0 <= prediction.json()["synthetic_label_probability"] <= 1
+    assert client.post(f"/api/v1/analytics/synthetic-review-priority/{patient['id']}", headers=other).status_code == 404
+    owner_workspace_id = client.get("/api/v1/workspaces", headers=owner).json()[0]["id"]
+    assert client.post(f"/api/v1/analytics/synthetic-review-priority/{patient['id']}", headers={
+        **viewer, "X-Organization-ID": owner_workspace_id,
+    }).status_code == 403
+
+
 def test_knowledge_retrieval_cites_only_current_tenant_documents():
     one = register_and_token("knowledge1@example.com")
     two = register_and_token("knowledge2@example.com")
