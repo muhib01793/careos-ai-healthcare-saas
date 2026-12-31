@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31
+Updated: 2026-12-31 (PostgreSQL diagnosis)
 
 ## Initial audit
 
@@ -27,9 +27,11 @@ Before implementation, this repository contained a React/Vite sign-in screen, Fa
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
 - `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 13 passed.
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
-- `alembic upgrade head` against the local server failed with PostgreSQL `FATAL: password authentication failed for user "careos"`. No database credentials or persisted data were changed.
+- PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
+- No project `.env` file or `DATABASE_URL`/`PG*` process environment override exists. Effective application target metadata is driver `postgresql+psycopg`, host `localhost`, port `5432`, database `careos`, user `careos`; its password comes from the repository development default and is intentionally not recorded here.
+- PostgreSQL 18 rejects the configured login with `FATAL: password authentication failed for user "careos"`. The app targets a standalone Windows service, not the Compose database configuration. The server-side role password and whether this database is dedicated to CareOS cannot be determined without valid credentials. No database credentials or persisted data were changed; this verification did not apply migrations.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
-- Initial GitHub push succeeded to `https://github.com/muhib01793/careos-ai-healthcare-saas.git` at commit `ff244c1fb61274a124e60fe76b2d70137a205bc1`. A later `git ls-remote` read was blocked by network connectivity; the push itself reported `main -> main` and tracking setup.
+- GitHub `main` was last verified at `973d492533b8221564abe583c29205f6ca7cb0be` in `https://github.com/muhib01793/careos-ai-healthcare-saas.git`.
 
 ## Service boundaries
 
