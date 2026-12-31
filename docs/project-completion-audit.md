@@ -18,7 +18,7 @@ Audited baseline: `b8ee80895f1cd9736a5d08325ad6f85e67ebf520`
 
 | Phase | Verified in repository | Remaining implementation | Estimate |
 | --- | --- | --- | ---: |
-| 1. Foundation and setup | React/Vite, FastAPI, PostgreSQL engine, five migrations, liveness and DB readiness routes, automatic OpenAPI docs. | Structured request/error logging, production-safe configuration checks, deployment compose/proxy setup and broader health coverage. | 70% |
+| 1. Foundation and setup | React/Vite, FastAPI, PostgreSQL engine, five migrations, liveness and DB readiness routes, automatic OpenAPI docs, non-development rejection of default/example JWT secrets. | Structured request/error logging, broader production-safe configuration checks, deployment compose/proxy setup and broader health coverage. | 72% |
 | 2. Authentication, multi-tenancy and RBAC | Registration/login, Argon2 hashes, bearer JWT, organizations, membership roles, tenant header, member management, role tests, and CORS preflights for tenant-header PATCH/DELETE requests. | Password recovery/invitations, session revocation/rotation, rate limiting, MFA option, stronger account lifecycle, broader authorization matrix tests. | 60% |
 | 3. Patient management | Synthetic patient create/list/search/detail/edit and tenant isolation; patient directory UI searches by name/reference and displays database status. | Paginated filtering, assignment, history/clinical-record domain, archive workflow, richer audit and authorization coverage. | 42% |
 | 4. RPM | Simulated device enrollment, observations, thresholds, alerts and acknowledgement APIs. | Useful patient/vitals dashboard, trend history, supported observation catalog and validation, notification/escalation workflow, device lifecycle and provider adapter. | 35% |
@@ -29,7 +29,7 @@ Audited baseline: `b8ee80895f1cd9736a5d08325ad6f85e67ebf520`
 | 9. Billing and EHR | Simulated ledger entries and local EHR mapping records. | Invoice lifecycle and UI, payment gateway sandbox/real adapter, import/export jobs, FHIR adapter contract, mapping validation/reconciliation, sync status/error recovery. No external charges or sync today. | 25% |
 | 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
 
-Overall estimate: **31%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
+Overall estimate: **32%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
 
 ## Implementation order
 

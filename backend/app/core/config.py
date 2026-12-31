@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +21,16 @@ class Settings(BaseSettings):
         if len(value) < 32:
             raise ValueError("SECRET_KEY must contain at least 32 characters")
         return value
+
+    @model_validator(mode="after")
+    def reject_example_secrets_outside_development(self):
+        environment = self.app_env.strip().lower()
+        secret = self.secret_key.strip().lower()
+        if environment not in {"development", "test"} and (
+            secret == "development-only-change-this-secret-key" or secret.startswith("replace-with-")
+        ):
+            raise ValueError("Set SECRET_KEY to a unique secret before using a non-development environment")
+        return self
 
     @property
     def cors_origins(self) -> list[str]:
