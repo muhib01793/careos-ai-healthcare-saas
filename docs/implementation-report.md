@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31 (synthetic workload model increment)
+Updated: 2026-12-31 (voice workflow increment)
 
 ## Initial audit
 
@@ -17,7 +17,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 | 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. The directory UI searches by name/reference and lets admins/clinicians update status, including archive. | API and isolation tests pass; frontend TypeScript and production build pass. Consent, assignment, reactivation policy and full patient timeline remain. Metadata audit events are recorded for core actions. |
 | 4. Remote patient monitoring | Simulated device records, observations, configurable per-kind thresholds, alert creation, acknowledgement and an open-alert work queue. Observation and threshold values reject NaN and infinities; request validation responses omit submitted input values. | SQLite workflow and invalid-number tests pass. No real device adapter, telemetry ingestion, unit catalog, notification or escalation. |
 | 5. AI/ML predictive analytics | Deterministic logistic-regression baseline trained on generated operations-only data, with held-out metrics, authenticated tenant-aggregate workload forecast APIs, and an analytics dashboard form. Outputs are labeled synthetic and non-clinical. | No clinical model or patient-risk prediction exists. Training runs in-process and is not persisted; retraining/version lifecycle and richer evaluation remain. This is not clinical decision support. |
-| 6. AI voice agents | Persisted workflow requests for check-ins and reminders. | Tests verify requests do not place calls. No telephony, speech, consent or vendor integration. |
+| 6. AI voice agents | Provider protocol with a simulated adapter, persisted workflow status transitions, and tenant-scoped synthetic conversation/status history. UI can inspect history and advance simulated states. | Tests verify no calls are placed and history is isolated. No telephony, speech, patient consent workflow, provider credentials, real-provider adapter, or human escalation. |
 | 7. Clinical assistant + RAG | Bounded organization-scoped text ingestion, tenant-scoped BM25 retrieval with ranked citations, source update/delete, and an extractive source-summary draft marked pending clinician review. | Tests cover ranking, citations, lifecycle, and tenant isolation. No embeddings, LLM provider, generated clinical note, document file-processing pipeline, or clinical recommendations. |
 | 8. Care management + patient portal | Existing same-organization authenticated account can be linked to one patient; portal returns only that patient and observations. Portal record reads are audited. | Link/access and cross-tenant link tests pass. No patient signup, identity proofing, care plans, messaging, caregiver access or consent workflow. |
 | 9. Billing + EHR integration | Simulated billing ledger and tenant-scoped EHR resource mapping records. | Workflow tests confirm no charges or synchronization occur. No payment processing, claims, FHIR transport, terminology mapping or reconciliation. |
@@ -27,7 +27,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 28 passed after workload-model training, forecast, input-validation, and tenant-isolation coverage was added.
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 29 passed after voice workflow and tenant-isolated history coverage was added.
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
 - The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
@@ -43,9 +43,13 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - RPM tests reject NaN/infinite measurements and thresholds; validation responses omit the submitted values, included in the 24 passing backend tests.
 - Synthetic workload logistic regression evaluates on 400 held-out generated records (accuracy 0.8400, precision 0.8753, recall 0.9433, Brier score 0.1090). Forecast APIs verify input validation, current-organization aggregates and the non-clinical contract; included in 28 passing backend tests.
 - Frontend TypeScript check and production build passed with the workload model report and forecast control integrated into AI analytics.
+- Voice workflow provider dispatch and status/history APIs are explicitly simulated; tests cover no-call behavior, legal status transitions, terminal state, and cross-tenant denial.
+- Additive migration `0006_voice_events` applied to PostgreSQL `careos`; revision is `0006_voice_events`, the expected index and two foreign keys exist, and the new table has zero rows.
+- Frontend TypeScript check and production build passed with synthetic voice status/history controls.
+- `alembic check` remains blocked by pre-existing model/schema differences on uniqueness for `users.email` and `organizations.slug` (plus the related `ix_users_email` uniqueness mismatch). The check is read-only and did not change schema; the new `voice_events` table was not listed as drift.
 - Clinical assistant retrieval uses tenant-scoped BM25 ranking; document mutation and extractive summary drafts return source citations and a clinician-review state. Cross-tenant lifecycle/retrieval tests pass; no LLM or generated clinical text is connected.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
-- No database migration was needed for the in-process synthetic workload model.
+- No database migration was needed for the in-process synthetic workload model. The voice history feature required and applied the additive migration `0006_voice_events`.
 - GitHub `main` was verified at `76f69115d0a05c749cd2c632bd207cdc58e1ed00` before this workload-model increment.
 
 ## Service boundaries

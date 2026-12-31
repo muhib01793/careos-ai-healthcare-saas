@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_membership, require_roles
 from app.db.session import get_db
-from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceSession
+from app.models import AuditEvent, BillingEntry, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceEvent, VoiceSession
 from app.services.workload_model import model_report, predict_workload
+from app.services.voice_provider import voice_provider
 
 router = APIRouter(tags=["platform"])
 
@@ -71,6 +72,15 @@ class DeviceCreate(BaseModel):
 class VoiceSessionCreate(BaseModel):
     patient_id: UUID | None = None
     purpose: str = Field(pattern="^(check_in|medication_reminder|appointment_reminder|follow_up)$")
+
+
+class VoiceTransitionRequest(BaseModel):
+    status: str = Field(pattern="^(simulated_in_progress|simulated_completed|simulated_cancelled)$")
+
+
+class VoiceEventCreate(BaseModel):
+    speaker: str = Field(pattern="^(agent|patient|clinician|system)$")
+    content: str = Field(min_length=1, max_length=2000)
 
 
 class KnowledgeDocumentCreate(BaseModel):
@@ -392,21 +402,80 @@ def voice_status(membership: Membership = Depends(get_membership)):
 @router.get("/voice/sessions")
 def list_voice_sessions(membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
     rows = db.scalars(select(VoiceSession).where(VoiceSession.organization_id == membership.organization_id).order_by(VoiceSession.created_at.desc()).limit(100)).all()
-    return [{"id": str(r.id), "patient_id": str(r.patient_id) if r.patient_id else None, "purpose": r.purpose, "status": r.status, "simulated": r.is_simulated, "created_at": r.created_at} for r in rows]
+    return [{"id": str(r.id), "patient_id": str(r.patient_id) if r.patient_id else None, "purpose": r.purpose, "status": r.status, "simulated": r.is_simulated, "external_call_placed": False, "created_at": r.created_at} for r in rows]
 
 
 @router.post("/voice/sessions", status_code=status.HTTP_201_CREATED)
 def queue_voice_session(payload: VoiceSessionCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
     if payload.patient_id and db.scalar(select(Patient.id).where(Patient.id == payload.patient_id, Patient.organization_id == membership.organization_id)) is None:
         raise HTTPException(status_code=404, detail="Patient not found")
-    session = VoiceSession(organization_id=membership.organization_id, **payload.model_dump(), is_simulated=True, status="provider_unavailable")
+    dispatch = voice_provider.dispatch(payload.purpose)
+    session = VoiceSession(organization_id=membership.organization_id, **payload.model_dump(), is_simulated=dispatch.simulated, status=dispatch.status)
     db.add(session)
     db.flush()
+    db.add(VoiceEvent(organization_id=membership.organization_id, voice_session_id=session.id, event_type="status", speaker="system",
+                      content="Workflow request entered simulated mode; no external call was placed.", is_simulated=True))
     record_audit(db, membership, "voice.workflow.queued", "voice_session", session.id, "Simulated workflow request saved; no call placed")
     db.commit()
     db.refresh(session)
     return {"id": str(session.id), "patient_id": str(session.patient_id) if session.patient_id else None, "purpose": session.purpose,
-            "status": session.status, "simulated": True, "message": "Saved as a workflow request. No phone call was placed."}
+            "status": session.status, "provider": dispatch.provider, "simulated": True, "external_call_placed": dispatch.external_call_placed,
+            "message": "Saved as a simulated workflow request. No phone call was placed."}
+
+
+@router.post("/voice/sessions/{session_id}/transition")
+def transition_voice_session(session_id: UUID, payload: VoiceTransitionRequest, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    session = db.scalar(select(VoiceSession).where(
+        VoiceSession.id == session_id, VoiceSession.organization_id == membership.organization_id
+    ))
+    if session is None:
+        raise HTTPException(status_code=404, detail="Voice workflow request not found")
+    if not session.is_simulated:
+        raise HTTPException(status_code=409, detail="Only simulated voice requests can be changed in this environment")
+    transitions = {
+        "simulated_queued": {"simulated_in_progress", "simulated_cancelled"},
+        "simulated_in_progress": {"simulated_completed", "simulated_cancelled"},
+    }
+    if payload.status not in transitions.get(session.status, set()):
+        raise HTTPException(status_code=409, detail="Invalid simulated voice workflow status transition")
+    session.status = payload.status
+    db.add(VoiceEvent(organization_id=membership.organization_id, voice_session_id=session.id, event_type="status", speaker="system",
+                      content=f"Simulated workflow status changed to {payload.status}.", is_simulated=True))
+    record_audit(db, membership, "voice.workflow.status_changed", "voice_session", session.id, f"Simulated status changed to {payload.status}")
+    db.commit()
+    return {"id": str(session.id), "status": session.status, "simulated": True, "external_call_placed": False}
+
+
+@router.get("/voice/sessions/{session_id}/events")
+def list_voice_events(session_id: UUID, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    session = db.scalar(select(VoiceSession).where(
+        VoiceSession.id == session_id, VoiceSession.organization_id == membership.organization_id
+    ))
+    if session is None:
+        raise HTTPException(status_code=404, detail="Voice workflow request not found")
+    events = db.scalars(select(VoiceEvent).where(
+        VoiceEvent.voice_session_id == session.id, VoiceEvent.organization_id == membership.organization_id
+    ).order_by(VoiceEvent.created_at, VoiceEvent.id)).all()
+    return [{"id": str(event.id), "event_type": event.event_type, "speaker": event.speaker, "content": event.content,
+             "created_at": event.created_at, "simulated": event.is_simulated} for event in events]
+
+
+@router.post("/voice/sessions/{session_id}/events", status_code=status.HTTP_201_CREATED)
+def add_voice_event(session_id: UUID, payload: VoiceEventCreate, membership: Membership = Depends(require_roles("admin", "clinician")), db: Session = Depends(get_db)):
+    session = db.scalar(select(VoiceSession).where(
+        VoiceSession.id == session_id, VoiceSession.organization_id == membership.organization_id
+    ))
+    if session is None:
+        raise HTTPException(status_code=404, detail="Voice workflow request not found")
+    if not session.is_simulated or session.status not in {"simulated_queued", "simulated_in_progress"}:
+        raise HTTPException(status_code=409, detail="Conversation history is writable only for an active simulated request")
+    event = VoiceEvent(organization_id=membership.organization_id, voice_session_id=session.id, event_type="message",
+                       speaker=payload.speaker, content=payload.content, is_simulated=True)
+    db.add(event)
+    record_audit(db, membership, "voice.workflow.event_added", "voice_session", session.id, "Synthetic conversation event added")
+    db.commit()
+    db.refresh(event)
+    return {"id": str(event.id), "speaker": event.speaker, "simulated": True, "external_call_placed": False}
 
 
 @router.get("/knowledge/documents")

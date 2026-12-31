@@ -312,7 +312,28 @@ def test_voice_billing_ehr_and_patient_portal_workflows_are_explicitly_simulated
         "patient_id": patient["id"], "purpose": "check_in",
     })
     assert session.status_code == 201
-    assert session.json()["status"] == "provider_unavailable"
+    assert session.json()["status"] == "simulated_queued"
+    assert session.json()["external_call_placed"] is False
+    session_id = session.json()["id"]
+    event = client.post(f"/api/v1/voice/sessions/{session_id}/events", headers=headers, json={
+        "speaker": "patient", "content": "Synthetic response: sample patient requests a follow-up reminder.",
+    })
+    assert event.status_code == 201
+    history = client.get(f"/api/v1/voice/sessions/{session_id}/events", headers=headers)
+    assert len(history.json()) == 2
+    assert all(item["simulated"] is True for item in history.json())
+    moved = client.post(f"/api/v1/voice/sessions/{session_id}/transition", headers=headers, json={
+        "status": "simulated_in_progress",
+    })
+    assert moved.status_code == 200
+    completed = client.post(f"/api/v1/voice/sessions/{session_id}/transition", headers=headers, json={
+        "status": "simulated_completed",
+    })
+    assert completed.status_code == 200
+    assert completed.json()["external_call_placed"] is False
+    assert client.post(f"/api/v1/voice/sessions/{session_id}/events", headers=headers, json={
+        "speaker": "agent", "content": "Synthetic terminal event.",
+    }).status_code == 409
     invoice = client.post("/api/v1/billing/entries", headers=headers, json={
         "description": "Synthetic monthly usage", "amount_cents": 1299, "period": "2026-12",
     })
@@ -330,6 +351,17 @@ def test_voice_billing_ehr_and_patient_portal_workflows_are_explicitly_simulated
     portal = client.get("/api/v1/portal/me", headers=headers)
     assert portal.status_code == 200
     assert portal.json()["patient"]["id"] == patient["id"]
+
+
+def test_voice_history_and_state_are_tenant_scoped():
+    one = register_and_token("voice-one@example.com")
+    two = register_and_token("voice-two@example.com")
+    session = client.post("/api/v1/voice/sessions", headers=one, json={"purpose": "check_in"}).json()
+    session_id = session["id"]
+    assert client.get(f"/api/v1/voice/sessions/{session_id}/events", headers=two).status_code == 404
+    assert client.post(f"/api/v1/voice/sessions/{session_id}/transition", headers=two, json={
+        "status": "simulated_cancelled",
+    }).status_code == 404
 
 
 def test_portal_cannot_link_a_user_from_another_tenant():
