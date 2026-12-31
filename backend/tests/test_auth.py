@@ -387,6 +387,42 @@ def test_simulated_invoice_lifecycle_is_audited_and_tenant_scoped():
     assert client.get("/api/v1/billing/summary", headers=admin).json()["external_payment_enabled"] is False
 
 
+def test_ehr_adapter_preview_is_synthetic_tenant_scoped_and_read_only():
+    one = register_and_token("ehr-preview-one@example.com")
+    two = register_and_token("ehr-preview-two@example.com")
+    patient = client.post("/api/v1/patients", headers=one, json={
+        "external_id": "SYN-EHR-PREVIEW", "first_name": "Casey", "last_name": "Example", "birth_year": 1988,
+    }).json()
+    client.post("/api/v1/rpm/observations", headers=one, json={
+        "patient_id": patient["id"], "kind": "heart_rate", "value": 74, "unit": "bpm",
+    })
+    preview = client.get(f"/api/v1/ehr/patients/{patient['id']}/export-preview", headers=one)
+    assert preview.status_code == 200
+    assert preview.json()["resourceType"] == "Bundle"
+    assert preview.json()["synthetic"] is True
+    assert preview.json()["external_sync_enabled"] is False
+    resources = [entry["resource"] for entry in preview.json()["entry"]]
+    assert {resource["resourceType"] for resource in resources} == {"Patient", "Observation"}
+    assert client.get(f"/api/v1/ehr/patients/{patient['id']}/export-preview", headers=two).status_code == 404
+
+    imported = client.post("/api/v1/ehr/import-preview", headers=one, json={
+        "resource": {"resourceType": "Patient", "id": "FHIR-SYN-100", "name": [{"family": "Example"}]},
+    })
+    assert imported.status_code == 200
+    assert imported.json()["accepted_for_mapping_preview"] is True
+    assert imported.json()["persisted"] is False
+    assert imported.json()["external_sync_enabled"] is False
+    invalid = client.post("/api/v1/ehr/import-preview", headers=one, json={
+        "resource": {"resourceType": "Observation", "id": "FHIR-OBS-1"},
+    })
+    assert invalid.json()["accepted_for_mapping_preview"] is False
+    oversized = client.post("/api/v1/ehr/import-preview", headers=one, json={
+        "resource": {"resourceType": "Patient", "id": "FHIR-SYN-101", "extension_text": "x" * 50000},
+    })
+    assert oversized.status_code == 422
+    assert client.get("/api/v1/ehr/mappings", headers=one).json() == []
+
+
 def test_portal_cannot_link_a_user_from_another_tenant():
     headers = register_and_token("portalowner@example.com")
     register_and_token("foreignuser@example.com")

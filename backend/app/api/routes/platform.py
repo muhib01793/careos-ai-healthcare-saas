@@ -2,9 +2,10 @@ from uuid import UUID
 from datetime import datetime, timedelta, timezone
 import math
 import re
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,7 @@ from app.db.session import get_db
 from app.models import AuditEvent, BillingEntry, CarePlan, CareTask, Device, EHRMapping, IntegrationConnection, KnowledgeDocument, Membership, Observation, Organization, Patient, PortalAccess, RPMAlert, RPMThreshold, User, VoiceEvent, VoiceSession
 from app.services.workload_model import model_report, predict_workload
 from app.services.voice_provider import voice_provider
+from app.services.ehr_adapter import ehr_adapter
 
 router = APIRouter(tags=["platform"])
 
@@ -143,6 +145,17 @@ class EHRMappingCreate(BaseModel):
     resource_type: str = Field(pattern="^(Patient|Observation)$")
     local_id: str = Field(min_length=1, max_length=100)
     external_id: str | None = Field(default=None, max_length=120)
+
+
+class EHRImportPreview(BaseModel):
+    resource: dict[str, object]
+
+    @field_validator("resource")
+    @classmethod
+    def enforce_resource_size(cls, value: dict[str, object]) -> dict[str, object]:
+        if len(json.dumps(value, separators=(",", ":"))) > 50000:
+            raise ValueError("FHIR import preview exceeds 50,000 characters")
+        return value
 
 
 def patient_json(row: Patient) -> dict:
@@ -828,6 +841,25 @@ def add_ehr_mapping(payload: EHRMappingCreate, membership: Membership = Depends(
     return {"id": str(mapping.id), "resource_type": mapping.resource_type, "local_id": mapping.local_id,
             "external_id": mapping.external_id, "status": mapping.status, "simulated": True,
             "message": "Mapping record only; no EHR synchronization occurred."}
+
+
+@router.get("/ehr/patients/{patient_id}/export-preview")
+def ehr_patient_export_preview(patient_id: UUID, membership: Membership = Depends(get_membership), db: Session = Depends(get_db)):
+    patient = db.scalar(select(Patient).where(
+        Patient.id == patient_id, Patient.organization_id == membership.organization_id
+    ))
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    observations = db.scalars(select(Observation).where(
+        Observation.patient_id == patient.id, Observation.organization_id == membership.organization_id
+    ).order_by(Observation.recorded_at.desc()).limit(200)).all()
+    observations.reverse()
+    return ehr_adapter.export_patient_preview(patient, observations)
+
+
+@router.post("/ehr/import-preview")
+def ehr_import_preview(payload: EHRImportPreview, membership: Membership = Depends(require_roles("admin"))):
+    return ehr_adapter.import_patient_preview(payload.resource)
 
 
 @router.get("/audit/events")

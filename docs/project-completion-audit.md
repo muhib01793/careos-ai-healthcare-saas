@@ -4,7 +4,7 @@ Audit date: 2026-12-31
 Repository: `D:\CareOS AI`
 Branch: `main`
 Audited baseline: `b8ee80895f1cd9736a5d08325ad6f85e67ebf520`
-Current verified `origin/main` before the analytics/RAG/voice increments: `76f69115d0a05c749cd2c632bd207cdc58e1ed00`
+Current verified `origin/main` before this EHR preview increment: `8bc931c7a5648c86bee18dc2d786c92ee222c640`
 
 ## Verified baseline
 
@@ -18,7 +18,7 @@ Current verified `origin/main` before the analytics/RAG/voice increments: `76f69
 ## Latest continuation verification
 
 - PostgreSQL `careos` is at `0007_care_plans_tasks`. The additive `voice_events`, `care_plans`, and `care_tasks` tables and indexes/foreign keys were inspected; the two new care tables contain zero rows.
-- Full backend suite after care workflows: 30 passed; a later billing increment raises this to 31 passed. Frontend TypeScript and production builds passed. The configured database readiness endpoint returned HTTP 200.
+- Full backend suite: 32 passed (one upstream Starlette/httpx deprecation warning). Frontend TypeScript and production builds passed. The configured database readiness endpoint returned HTTP 200.
 - Read-only `alembic check` reports existing uniqueness/index drift for `users.email` and `organizations.slug`; no schema changes were made by that check. The new voice and care tables were not reported as drift.
 - Current model and workflow remain synthetic; no real clinical prediction, LLM, telephony, payment, device, or EHR provider is enabled.
 
@@ -34,10 +34,10 @@ Current verified `origin/main` before the analytics/RAG/voice increments: `76f69
 | 6. AI voice agents | Simulated provider protocol, persisted status transitions, and tenant-scoped synthetic status/conversation history with frontend inspection. Tests verify no call is placed and cross-tenant access is denied. | Real-provider/sandbox adapter, patient consent and human escalation, retry/outcome policies, audio/transcript handling, and provider integration tests. No real calls are made. | 30% |
 | 7. Clinical assistant and RAG | Bounded tenant-scoped text sources, BM25 ranking with citations, source update/delete, and an extractive summary draft with pending clinician review. | File-processing lifecycle, retrieval evaluation, LLM provider abstraction, generated grounded note drafts, and provider prompt/data safety tests. No generated clinical answers today. | 35% |
 | 8. Care management and patient portal | Existing-account active link scopes patient reads; care-plan/task APIs, linked-patient care reads, and basic synthetic staff UI are implemented and tested. | Live PostgreSQL migration verification, portal-specific session/onboarding, appointments/messages, caregiver access, consent, and end-to-end flows. | 30% |
-| 9. Billing and EHR | Audited simulated invoice draft/issue/void lifecycle with role-gated UI; tenant-scoped local EHR mapping records. No payment or EHR sync occurs. | Immutable accounting ledger, payment sandbox, FHIR adapter/import-export previews, terminology mapping/reconciliation, sync status/error recovery. | 27% |
+| 9. Billing and EHR | Audited simulated invoice draft/issue/void lifecycle with role-gated UI; bounded tenant-scoped FHIR-shaped Patient/Observation export and admin-only import-validation previews. No payment or EHR sync occurs. | Immutable accounting ledger, payment sandbox, real FHIR transport, terminology mapping/reconciliation, import/export jobs, idempotency, sync status/error recovery. | 30% |
 | 10. Production readiness | Existing tests/build, migration history, secret ignore rules, basic docs. | Security/privacy review, CSRF/session strategy, audit retention, observability, Docker/Nginx/Redis usage, CI, Vitest/Playwright, backup/restore drills, load checks and release docs. | 20% |
 
-Overall estimate: **37%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
+Overall estimate: **38%** of the pasted full-project scope, calculated as the mean of these coarse phase estimates. This is a planning estimate, not a claim that each phase is independently releasable.
 
 ## Implementation order
 
@@ -95,9 +95,10 @@ Each increment must be tested against synthetic data and explicitly identify unc
 
 - [x] Add audited simulated draft/issue/void invoice lifecycle; payment remains disabled.
 - [ ] Add immutable accounting ledger behavior and a payment sandbox adapter.
-- [ ] Define FHIR resource mapping/versioning and validation contracts before transport code.
+- [x] Define a bounded FHIR-shaped Patient/Observation export and Patient import-validation preview contract; no persistence or network transport is enabled.
+- [ ] Define production FHIR version/profile mapping and terminology validation before transport code.
 - [ ] Add import/export job states, idempotency, reconciliation, and safe failure recovery.
-- [ ] Add frontend workflows and tests proving no external charge or synchronization occurs in simulated mode.
+- [x] Add a frontend export-preview workflow and tests proving no external charge or synchronization occurs in simulated mode.
 
 ### Priority 6 — Production readiness
 

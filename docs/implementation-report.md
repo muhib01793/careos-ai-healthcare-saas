@@ -1,6 +1,6 @@
 # CareOS AI implementation audit and phase report
 
-Updated: 2026-12-31 (voice workflow increment)
+Updated: 2026-12-31 (simulated FHIR preview increment)
 
 ## Initial audit
 
@@ -20,14 +20,14 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 | 6. AI voice agents | Provider protocol with a simulated adapter, persisted workflow status transitions, and tenant-scoped synthetic conversation/status history. UI can inspect history and advance simulated states. | Tests verify no calls are placed and history is isolated. No telephony, speech, patient consent workflow, provider credentials, real-provider adapter, or human escalation. |
 | 7. Clinical assistant + RAG | Bounded organization-scoped text ingestion, tenant-scoped BM25 retrieval with ranked citations, source update/delete, and an extractive source-summary draft marked pending clinician review. | Tests cover ranking, citations, lifecycle, and tenant isolation. No embeddings, LLM provider, generated clinical note, document file-processing pipeline, or clinical recommendations. |
 | 8. Care management + patient portal | Active portal links scope authenticated accounts to one patient. Added tenant-scoped care-plan/task APIs, linked-patient care reads, task status updates, and a synthetic care-management UI. | PostgreSQL revision `0007_care_plans_tasks` is applied and its two empty tables, indexes, and foreign keys are verified. SQLite tests cover patient/tenant boundaries and viewer denial; frontend production build passes. Appointments, onboarding/identity proofing, messaging, caregiver access, and consent workflow remain. |
-| 9. Billing + EHR integration | Audited simulated invoice draft/issue/void lifecycle with tenant checks and a role-gated billing UI. Existing tenant-scoped EHR mapping records remain local only. | Tests confirm invoice status changes process no charges. No immutable accounting ledger, payment processing, claims, FHIR adapter/transport, terminology mapping, or reconciliation. |
+| 9. Billing + EHR integration | Audited simulated invoice draft/issue/void lifecycle with tenant checks and role-gated UI. Added a simulated FHIR R4-shaped Patient/Observation export preview and admin-only Patient import-validation preview. | Tests verify export is tenant-scoped and import is validation-only; no records are imported and no external EHR is contacted. No immutable accounting ledger, payment processing, claims, real FHIR transport, terminology mapping, or reconciliation. |
 | 10. Production readiness | Secret/build/backup ignore rules, recovery notes, metadata audit events and explicit simulation boundaries. | Not production ready: no security/privacy review, audit retention/export controls, observability, deployment, backup drills, compliance evidence, provider credentials or clinical validation. |
 
 ## Verification
 
 - `frontend/npm.cmd run build`: passed (TypeScript and Vite production build).
 - `.venv/Scripts/python.exe -m pip check`: no broken requirements.
-- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 31 passed after simulated invoice lifecycle coverage was added.
+- `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`: 32 passed after the FHIR preview adapter coverage was added (one upstream Starlette/httpx deprecation warning).
 - `.venv/Scripts/alembic.exe upgrade head --sql`: PostgreSQL SQL generation passed through `0005_membership_unique`.
 - PostgreSQL Windows services `postgresql-x64-14` and `postgresql-x64-18` are both running. Their configs specify ports 5433 and 5432 respectively; PostgreSQL 18 owns the app's port 5432.
 - The local `.env` now supplies the working database URL and remains ignored by Git; its credential is not recorded here.
@@ -50,6 +50,8 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - Migration `0007_care_plans_tasks` was applied after confirming PostgreSQL `careos` at `0006_voice_events` with no pre-existing care tables. Revision `0007_care_plans_tasks` is verified; expected columns/indexes/foreign keys exist and both new tables have zero rows.
 - Post-migration `GET /health/ready`: HTTP 200, `{"status":"ready","database":"connected"}`. Backend suite: 30 passed; frontend TypeScript and production build passed.
 - Simulated invoice draft/issue/void routes verify admin-only mutations, tenant isolation, balance totals, and that payment processing remains disabled; frontend TypeScript/build passed. Backend suite now has 31 passing tests.
+- Simulated FHIR preview tests verify tenant-scoped Patient/Observation export, bounded Patient import validation, no persistence, no external synchronization, and cross-tenant denial. Backend suite now has 32 passing tests; `frontend/npm.cmd run build` passed TypeScript and Vite production build.
+- Current EHR preview increment requires no database migration; PostgreSQL remains at verified revision `0007_care_plans_tasks`.
 - `alembic check` remains blocked by pre-existing model/schema differences on uniqueness for `users.email` and `organizations.slug` (plus the related `ix_users_email` uniqueness mismatch). The check is read-only and did not change schema; the new voice and care tables were not listed as drift.
 - Clinical assistant retrieval uses tenant-scoped BM25 ranking; document mutation and extractive summary drafts return source citations and a clinician-review state. Cross-tenant lifecycle/retrieval tests pass; no LLM or generated clinical text is connected.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
