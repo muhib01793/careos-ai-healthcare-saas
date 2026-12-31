@@ -14,7 +14,7 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 | --- | --- | --- |
 | 1. Foundation | React/TypeScript/Vite, FastAPI, SQLAlchemy, Alembic, auth, local Python 3.13 runtime, fresh `.venv`, liveness and DB readiness endpoints. Non-development configuration rejects the built-in and example JWT secrets. | Direct readiness request against PostgreSQL 18.6 returns 200; backend tests pass. Structured request logging, broader production configuration hardening and deployment setup remain. |
 | 2. Authentication, multi-tenancy and RBAC | Registration creates an organization/admin membership; legacy accounts are backfilled. Explicit organization selection uses a validated membership header. Existing-account membership management, role changes/removal and admin/clinician write guards are implemented. CORS permits current PATCH/DELETE operations and the tenant header from configured frontend origins. | Tenant selection, viewer denial, member changes, last-admin safeguard and CORS preflight tests pass. Email invitations, MFA and session revocation remain absent. |
-| 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. The directory UI now searches by name/reference and displays actual patient status values. | API and isolation tests pass; frontend production build passes. Archive, consent, assignment and full patient timeline remain. Metadata audit events are recorded for core actions. |
+| 3. Patient management | Tenant-scoped synthetic create, search, detail and edit with per-organization external ID uniqueness. The directory UI searches by name/reference and lets admins/clinicians update status, including archive. | API and isolation tests pass; frontend TypeScript and production build pass. Consent, assignment, reactivation policy and full patient timeline remain. Metadata audit events are recorded for core actions. |
 | 4. Remote patient monitoring | Simulated device records, observations, configurable per-kind thresholds, alert creation, acknowledgement and an open-alert work queue. Observation and threshold values reject NaN and infinities; request validation responses omit submitted input values. | SQLite workflow and invalid-number tests pass. No real device adapter, telemetry ingestion, unit catalog, notification or escalation. |
 | 5. AI/ML predictive analytics | Operational counts and a transparent rule-based review queue ranked by open threshold-alert count. | No AI/ML predictions are implemented. This is not clinical decision support. Clinical predictions require a validated model and clinician review. |
 | 6. AI voice agents | Persisted workflow requests for check-ins and reminders. | Tests verify requests do not place calls. No telephony, speech, consent or vendor integration. |
@@ -38,11 +38,11 @@ The detailed remaining-work audit and sequencing are maintained in [project-comp
 - The application SQLAlchemy engine successfully queried `current_database()`, `current_user`, and PostgreSQL version after migration.
 - `GET /health/ready` against the configured PostgreSQL database returned `200 {"status":"ready","database":"connected"}`.
 - Backend tests after readiness and CORS changes: 17 passed (SQLite-isolated tests; healthy/unavailable readiness and tenant-header PATCH/DELETE preflights covered).
-- Patient directory search/status UI: frontend TypeScript check and Vite production build passed.
+- Patient directory search and role-gated status update UI: frontend TypeScript check and Vite production build passed.
 - Configuration tests verify production rejects built-in/example secrets while development defaults remain available; these remain part of the 24 passing backend tests.
 - RPM tests reject NaN/infinite measurements and thresholds; validation responses omit the submitted values, included in the 24 passing backend tests.
 - The previous unusable `.venv` was preserved as ignored `.venv.broken-20261231`; Python 3.13.13 and the working `.venv` are local and ignored.
-- GitHub `main` was independently verified at `02a93db5977548c600b8a6343b7bb02d4ca0c7b2` before the current RPM validation change.
+- GitHub `main` was independently verified at `51b74e16417e92796157f6a47da5b0a4eaecce14` before the current patient status UI change.
 
 ## Service boundaries
 

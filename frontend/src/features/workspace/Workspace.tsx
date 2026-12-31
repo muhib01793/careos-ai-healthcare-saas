@@ -50,6 +50,17 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
     finally { setBusy(false) }
   }
 
+  async function updatePatientStatus(patient: Patient, status: Patient['status']) {
+    setBusy(true)
+    try {
+      await api.patch(`/patients/${patient.id}`, { status })
+      const records = await api.get('/patients', { params: patientSearch.trim() ? { q: patientSearch.trim() } : {} })
+      setPatients(records.data)
+      setError('')
+    } catch { setError('Patient status could not be updated. Check your role and API connection.') }
+    finally { setBusy(false) }
+  }
+
   async function showSection(name: string) {
     setSection(name)
     setModuleData(null)
@@ -135,7 +146,7 @@ export function Workspace({ onSignOut }: { onSignOut: () => void }) {
             <button className="plain-action" type="submit">Search</button>
             <button className="plain-action" type="button" onClick={() => { setPatientSearch(''); void refresh() }}>Clear</button>
           </form>
-          {patients.length ? <div className="table-wrap"><table><thead><tr><th>Patient</th><th>Reference</th><th>Birth year</th><th>Data type</th><th>Status</th></tr></thead><tbody>{patients.map(patient => <tr key={patient.id}><td><span className="patient-avatar">{patient.first_name[0]}{patient.last_name[0]}</span><strong>{patient.first_name} {patient.last_name}</strong></td><td>{patient.external_id}</td><td>{patient.birth_year ?? '—'}</td><td><span className="tag">Synthetic</span></td><td><span className={patient.status === 'active' ? 'active-status' : 'tag'}>{patient.status}</span></td></tr>)}</tbody></table></div> : <div className="empty-state"><span className="empty-icon">○</span><strong>{patientSearch ? 'No matching patients' : 'No patient records yet'}</strong><p>{patientSearch ? 'Try a different name or reference.' : 'Add a synthetic sample to explore the patient directory.'}</p></div>}
+          {patients.length ? <div className="table-wrap"><table><thead><tr><th>Patient</th><th>Reference</th><th>Birth year</th><th>Data type</th><th>Status</th></tr></thead><tbody>{patients.map(patient => <tr key={patient.id}><td><span className="patient-avatar">{patient.first_name[0]}{patient.last_name[0]}</span><strong>{patient.first_name} {patient.last_name}</strong></td><td>{patient.external_id}</td><td>{patient.birth_year ?? '—'}</td><td><span className="tag">Synthetic</span></td><td>{['admin', 'clinician'].includes(summary?.role ?? '') ? <select className="patient-status-select" aria-label={`Status for ${patient.first_name} ${patient.last_name}`} value={patient.status} disabled={busy} onChange={event => void updatePatientStatus(patient, event.target.value as Patient['status'])}><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select> : <span className={patient.status === 'active' ? 'active-status' : 'tag'}>{patient.status}</span>}</td></tr>)}</tbody></table></div> : <div className="empty-state"><span className="empty-icon">○</span><strong>{patientSearch ? 'No matching patients' : 'No patient records yet'}</strong><p>{patientSearch ? 'Try a different name or reference.' : 'Add a synthetic sample to explore the patient directory.'}</p></div>}
         </section>}
         {section !== 'Overview' && section !== 'Patients' && <section className="panel module-panel"><div className="panel-heading"><div><h3>{section} workspace</h3><p>Organization-scoped results. External services are marked simulated.</p></div>{['RPM monitoring','Voice agents','Clinical assistant','Billing','Integrations'].includes(section) && <button className="primary-action" disabled={busy} onClick={() => void addSectionSample()}>{busy ? 'Working…' : section === 'RPM monitoring' ? '+ Enroll simulated device' : section === 'Voice agents' ? '+ Queue check-in' : section === 'Clinical assistant' ? '+ Add sample source' : section === 'Billing' ? '+ Add simulated entry' : '+ Add demo connection'}</button>}</div>
           {section === 'Clinical assistant' && <form className="module-form" onSubmit={async (event) => { event.preventDefault(); try { const result = await api.post('/assistant/query', { question }); setModuleData(result.data) } catch { setError('Knowledge retrieval failed.') } }}><input aria-label="Question for source retrieval" value={question} onChange={event => setQuestion(event.target.value)} placeholder="Search organization-approved sources" maxLength={2000} /><button className="plain-action" type="submit">Retrieve sources</button><small>Keyword retrieval only. Review cited source material before any clinical use.</small></form>}
